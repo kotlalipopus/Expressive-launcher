@@ -5,10 +5,15 @@ package com.example.expressivelauncher.ui.home
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.Outline
 import android.os.Build
 import android.os.Bundle
 import android.util.SizeF
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateDpAsState
@@ -66,6 +71,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -92,7 +98,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.runtime.State
 import androidx.core.graphics.drawable.toBitmap
 import com.example.expressivelauncher.LauncherViewModel
 import com.example.expressivelauncher.R
@@ -101,12 +106,14 @@ import com.example.expressivelauncher.data.WidgetHolder
 import com.example.expressivelauncher.ui.LocalHaptics
 import com.example.expressivelauncher.ui.components.HapticGroup
 import com.example.expressivelauncher.ui.components.HapticKind
-import com.example.expressivelauncher.ui.components.LiquidSurface
 import com.example.expressivelauncher.ui.components.cornerGlints
 import com.example.expressivelauncher.ui.components.liquidPress
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.ceil
+
+/** Минимальный радиус углов виджета: системный на многих прошивках слишком мелкий. */
+private val WIDGET_MIN_CORNER = 24.dp
 
 /** Виджет внутри ячейки. View берётся из кэша [WidgetHolder]: перелистывание страниц её не пересоздаёт. */
 @Composable
@@ -169,16 +176,97 @@ private data class GlintSpec(val strength: Float, val full: Boolean)
 private fun widgetCorner(): androidx.compose.ui.unit.Dp {
     val context = LocalContext.current
     val density = LocalDensity.current
-    return remember(context, density) {
+    val system = remember(context, density) {
         val px = if (Build.VERSION.SDK_INT >= 31) {
             runCatching { context.resources.getDimension(android.R.dimen.system_app_widget_background_radius) }.getOrNull()
         } else null
         px?.takeIf { it > 0f }?.let { with(density) { it.toDp() } } ?: 16.dp
     }
+    return maxOf(system, WIDGET_MIN_CORNER)
 }
 
-private class WidgetBox(context: Context) : android.widget.FrameLayout(context) {
+/**
+ * Контейнер виджета со скруглением.
+ *
+ * Compose-клип не доходит до содержимого AppWidgetHostView, а система (Android 12+) скругляет только
+ * тот виджет, у которого опознала @android:id/background. Галерея и подобные рисуют свою карточку
+ * внутри с отступом — её углы клип по краю ячейки не трогает. Поэтому режем и контейнер, и крупные
+ * дочерние View самого виджета, и повторяем это после каждого обновления RemoteViews.
+ */
+private class WidgetBox(context: Context) : FrameLayout(context) {
     var hostView: View? = null
+    var glintKey: Any? = null
+
+    var radiusPx: Float = 0f
+        set(value) {
+            if (field != value) {
+                field = value
+                invalidateOutline()
+                roundContent()
+            }
+        }
+
+    private val rounded = java.util.WeakHashMap<View, Float>()
+
+    private val containerOutline = object : ViewOutlineProvider() {
+        override fun getOutline(view: View, outline: Outline) {
+            val r = radiusPx.coerceIn(0f, minOf(view.width, view.height) / 2f)
+            outline.setRoundRect(0, 0, view.width, view.height, r)
+        }
+    }
+
+    init {
+        outlineProvider = containerOutline
+        clipToOutline = true
+        // RemoteViews пересобирают дерево при каждом обновлении виджета — скругление возвращаем на место
+        viewTreeObserver.addOnGlobalLayoutListener { roundContent() }
+    }
+
+    private fun applyRound(v: View, r: Float) {
+        if (v.width <= 0 || v.height <= 0) return
+        if (rounded[v] == r && v.clipToOutline) return
+        rounded[v] = r
+        v.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, outline: Outline) {
+                val rr = r.coerceIn(0f, minOf(view.width, view.height) / 2f)
+                outline.setRoundRect(0, 0, view.width, view.height, rr)
+            }
+        }
+        v.clipToOutline = true
+        v.invalidateOutline()
+    }
+
+    /** Скругляем фон виджета и его крупные плитки. Мелкие значки и текст не трогаем. */
+    fun roundContent() {
+        val host = hostView ?: return
+        val hostArea = host.width.toFloat() * host.height.toFloat()
+        if (hostArea <= 0f || radiusPx <= 0f) return
+        if (Build.VERSION.SDK_INT >= 31) {
+            host.findViewById<View>(android.R.id.background)?.let { applyRound(it, radiusPx) }
+        }
+        fun walk(v: View, depth: Int) {
+            if (depth > 5) return
+            if (v is ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i), depth + 1)
+            // Сам host не трогаем: на нём висит RenderEffect бликов, а край уже режет контейнер
+            if (v === host || v is TextView) return
+            val area = v.width.toFloat() * v.height.toFloat()
+            if (area < hostArea * 0.25f) return
+            val k = if (area >= hostArea * 0.85f) 1f else 0.6f
+            applyRound(v, radiusPx * k)
+        }
+        walk(host, 0)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        val hv = hostView ?: return
+        if (hv.parent !== this) {
+            runCatching {
+                (hv.parent as? ViewGroup)?.removeView(hv)
+                addView(hv, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+            }
+        }
+    }
 
     override fun onDetachedFromWindow() {
         for (i in childCount - 1 downTo 0) {
@@ -200,38 +288,42 @@ private fun WidgetView(item: HomeItem, holder: WidgetHolder, visible: State<Bool
     val density = LocalDensity.current
     var sizeDp by remember { mutableStateOf(0 to 0) }
     val glassTheme = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
-    val corner = if (glassTheme) 26.dp else widgetCorner()
+    val corner = maxOf(if (glassTheme) 26.dp else widgetCorner(), WIDGET_MIN_CORNER)
+    val cornerPx = with(density) { corner.toPx() }
     AndroidView(
         factory = { ctx ->
             val box = WidgetBox(ctx)
+            box.radiusPx = cornerPx
             box.hostView = holder.createView(ctx, item.widgetId) ?: View(ctx)
-            box.addView(box.hostView, android.widget.FrameLayout.LayoutParams(
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            box.addView(box.hostView, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
             ))
             box
         },
         modifier = modifier
-            .clip(RoundedCornerShape(corner.coerceAtLeast(0.dp)))
+            .clip(RoundedCornerShape(corner))
             .onSizeChanged { sizeDp = with(density) { it.width.toDp().value.toInt() to it.height.toDp().value.toInt() } },
         onRelease = { },
         update = { box ->
+            box.radiusPx = cornerPx
             // Скрываем View в Android, чтобы анимация RemoteViews не продолжала рисоваться в RenderThread.
             box.visibility = if (visible.value) View.VISIBLE else View.INVISIBLE
-            val v = (box as? WidgetBox)?.hostView ?: box
+            val v = box.hostView ?: box
             if (Build.VERSION.SDK_INT >= 31) {
                 val background = v.findViewById<View>(android.R.id.background)
-                if (background != null && background !is android.view.ViewGroup && background !is android.widget.TextView) {
+                if (background != null && background !is ViewGroup && background !is TextView) {
                     background.setRenderEffect(null)
                 }
             }
             if (Build.VERSION.SDK_INT >= 33) {
                 val key = glint?.let { Triple(it, v.width, v.height) }
-                if (v.getTag(R.id.widget_glint) != key) {
-                    v.setTag(R.id.widget_glint, key)
+                if (box.glintKey != key) {
+                    box.glintKey = key
                     v.setRenderEffect(if (glint != null && v.width > 0 && v.height > 0) widgetEdgeEffect(glint, density.density, v.width, v.height) else null)
                 }
             }
+            box.roundContent()
             val (w, h) = sizeDp
             if (v is android.appwidget.AppWidgetHostView && w > 0 && h > 0 && holder.shouldSendSize(item.widgetId, w, h)) {
                 if (Build.VERSION.SDK_INT >= 31) v.updateAppWidgetSize(Bundle(), listOf(SizeF(w.toFloat(), h.toFloat())))
@@ -249,9 +341,9 @@ private class WidgetGroup(
 )
 
 /**
- * Выбор виджета в стиле Apple iOS 26 (скриншот 3):
+ * Выбор виджета в стиле Apple iOS 26:
  * 1) Скруглённая шторка со строкой «Поиск в виджетах» и чистым списком приложений с иконками.
- * 2) При выборе приложения — экран с каруселью предпросмотра виджетов, точками страниц и синей капсулой «⊕ Добавить виджет».
+ * 2) При выборе приложения — экран с каруселью предпросмотра виджетов, точками страниц и капсулой «⊕ Добавить виджет».
  */
 @Composable
 fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidgetProviderInfo) -> Unit) {
