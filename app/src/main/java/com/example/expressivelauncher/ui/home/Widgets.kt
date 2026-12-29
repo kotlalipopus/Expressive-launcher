@@ -87,7 +87,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,10 +115,13 @@ import kotlin.math.ceil
 fun HomeWidget(item: HomeItem, holder: WidgetHolder, visible: State<Boolean>, modifier: Modifier = Modifier) {
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
     val s = com.example.expressivelauncher.ui.LocalSettings.current
-    val glint = if (spec.glass && s.glassIconHighlight != com.example.expressivelauncher.data.IconHighlight.OFF)
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val glint = if (spec.glass && !fx.lite && s.glassIconHighlight != com.example.expressivelauncher.data.IconHighlight.OFF)
         GlintSpec(s.glassHighlightStrength, s.glassIconHighlight == com.example.expressivelauncher.data.IconHighlight.FULL) else null
     WidgetView(item, holder, visible, modifier, glint)
 }
+
+private val glassWidgetCorner = 26.dp
 
 private const val WIDGET_EDGE_AGSL = """
 uniform shader content;
@@ -125,6 +129,7 @@ uniform float2 size;
 uniform float w;
 uniform float k;
 uniform float full;
+uniform float cornerRadius;
 float alphaAt(float2 q) {
     if (q.x < 0.0 || q.y < 0.0 || q.x > size.x || q.y > size.y) return 0.0;
     return float(content.eval(q).a);
@@ -135,35 +140,66 @@ half4 main(float2 p) {
     float a = float(c.a);
     // Игнорируем прозрачный фон и мягкие тени виджета: блик рисуется только на реальной непрозрачной грани
     if (a < 0.72) return c;
-    float solid = smoothstep(0.72, 0.96, a);
-    float tl = alphaAt(p + float2(-w, -w));
-    float br = alphaAt(p + float2(w, w));
-    float tl2 = alphaAt(p + float2(-w * 0.5, -w * 0.5));
-    float edgeTL = solid * (1.0 - smoothstep(0.25, 0.85, min(tl, tl2)));
-    float edgeBR = solid * (1.0 - smoothstep(0.25, 0.85, br));
     float2 uv = p / max(size, float2(1.0));
-    float nearTL = clamp(1.0 - (uv.x + uv.y) * 1.25, 0.0, 1.0);
-    float nearBR = clamp((uv.x + uv.y) * 1.25 - 1.25, 0.0, 1.0);
-    float g = k * (edgeTL * nearTL * nearTL * 1.05 + edgeBR * nearBR * nearBR * 0.58);
+    float uvSum = uv.x + uv.y;
+    float nearTL = clamp(1.0 - uvSum * 1.25, 0.0, 1.0);
+    float nearBR = clamp(uvSum * 1.25 - 1.25, 0.0, 1.0);
+    // Ранний выход для ~60% внутренней площади виджета, где угловые блики равны 0 — без лишних выборок текстуры.
+    if (full <= 0.5 && nearTL <= 0.001 && nearBR <= 0.001) return c;
+    float solid = smoothstep(0.72, 0.96, a);
+    // Compose clips the host after this effect. Include that boundary in the same rim.
+    float2 halfSize = size * 0.5;
+    float radius = min(cornerRadius, min(halfSize.x, halfSize.y));
+    float2 q = abs(p - halfSize) - halfSize + float2(radius);
+    float d = length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - radius;
+    float clipEdge = smoothstep(-w - 0.5, -w + 0.5, d);
+    float g = 0.0;
+    if (nearTL > 0.001) {
+        float tl = alphaAt(p + float2(-w, -w));
+        float tl2 = alphaAt(p + float2(-w * 0.5, -w * 0.5));
+        float edgeTL = solid * max(clipEdge, 1.0 - smoothstep(0.25, 0.85, min(tl, tl2)));
+        g += k * edgeTL * nearTL * nearTL * 1.05;
+    }
+    if (nearBR > 0.001) {
+        float br = alphaAt(p + float2(w, w));
+        float edgeBR = solid * max(clipEdge, 1.0 - smoothstep(0.25, 0.85, br));
+        g += k * edgeBR * nearBR * nearBR * 0.58;
+    }
     if (full > 0.5) {
         float l = alphaAt(p + float2(-w, w));
         float r = alphaAt(p + float2(w, -w));
-        g = max(g, k * 0.42 * solid * (1.0 - smoothstep(0.25, 0.85, min(l, r))));
+        g = max(g, k * 0.42 * solid * max(clipEdge, 1.0 - smoothstep(0.25, 0.85, min(l, r))));
     }
     g = clamp(g, 0.0, 0.85);
     return half4(c.rgb + half3(g * a) * (1.0 - c.rgb), c.a);
 }
 """
 
+private val widgetEdgeCache = android.util.LruCache<Long, android.graphics.RenderEffect>(12)
+
+@androidx.annotation.RequiresApi(33)
+internal fun warmWidgetShader() {
+    runCatching { android.graphics.RuntimeShader(WIDGET_EDGE_AGSL) }
+}
+
 @androidx.annotation.RequiresApi(33)
 private fun widgetEdgeEffect(spec: GlintSpec, density: Float, width: Int, height: Int): android.graphics.RenderEffect {
+    val key = ((width and 0x1FFF).toLong() shl 45) or
+        ((height and 0x1FFF).toLong() shl 32) or
+        (((density * 100f).toInt() and 0xFFF).toLong() shl 20) or
+        (((spec.strength * 100f).toInt() and 0xFFF).toLong() shl 8) or
+        (if (spec.full) 1L else 0L)
+    widgetEdgeCache.get(key)?.let { return it }
     val shader = android.graphics.RuntimeShader(WIDGET_EDGE_AGSL).apply {
         setFloatUniform("size", width.toFloat(), height.toFloat())
-        setFloatUniform("w", 1.4f * density)
+        setFloatUniform("cornerRadius", glassWidgetCorner.value * density)
+        setFloatUniform("w", 1f * density)
         setFloatUniform("k", (spec.strength * 1.2f).coerceIn(0f, 1.4f))
         setFloatUniform("full", if (spec.full) 1f else 0f)
     }
-    return android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content")
+    return android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content").also {
+        widgetEdgeCache.put(key, it)
+    }
 }
 
 private data class GlintSpec(val strength: Float, val full: Boolean)
@@ -233,7 +269,7 @@ private fun WidgetView(item: HomeItem, holder: WidgetHolder, visible: State<Bool
     var sizeDp by remember { mutableStateOf(0 to 0) }
     var sizePx by remember { mutableStateOf(0 to 0) }
     val glassTheme = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
-    val corner = if (glassTheme) 26.dp else widgetCorner()
+    val corner = if (glassTheme) glassWidgetCorner else widgetCorner()
     val widgetShape = RoundedCornerShape(corner.coerceAtLeast(0.dp))
     AndroidView(
         factory = { ctx ->
@@ -248,6 +284,12 @@ private fun WidgetView(item: HomeItem, holder: WidgetHolder, visible: State<Bool
                 sizeDp = with(density) { it.width.toDp().value.toInt() to it.height.toDp().value.toInt() }
             },
         onRelease = { box ->
+            if (Build.VERSION.SDK_INT >= 33) {
+                box.hostView?.let { v ->
+                    v.setTag(R.id.widget_glint, null)
+                    v.setRenderEffect(null)
+                }
+            }
             // Отцепляем кэшированный hostView, чтобы он мог переиспользоваться на другой странице без ошибки parent
             box.detachHost()
         },
@@ -257,7 +299,8 @@ private fun WidgetView(item: HomeItem, holder: WidgetHolder, visible: State<Bool
                 holder.createView(box.context, item.widgetId)?.let { box.attachHost(it) }
             }
             // Скрываем View в Android, чтобы анимация RemoteViews не продолжала рисоваться в RenderThread.
-            box.visibility = if (visible.value) View.VISIBLE else View.INVISIBLE
+            val isVisible = visible.value
+            box.visibility = if (isVisible) View.VISIBLE else View.INVISIBLE
             val v = box.hostView ?: box
             if (Build.VERSION.SDK_INT >= 31) {
                 val background = v.findViewById<View>(android.R.id.background)
@@ -267,7 +310,7 @@ private fun WidgetView(item: HomeItem, holder: WidgetHolder, visible: State<Bool
             }
             if (Build.VERSION.SDK_INT >= 33) {
                 val (pw, ph) = sizePx
-                val tagKey = if (glint != null && pw > 0 && ph > 0) Triple(pw, ph, glint) else null
+                val tagKey = if (isVisible && glint != null && pw > 0 && ph > 0) Triple(pw, ph, glint) else null
                 if (v.getTag(R.id.widget_glint) != tagKey) {
                     v.setTag(R.id.widget_glint, tagKey)
                     v.setRenderEffect(
@@ -283,9 +326,16 @@ private fun WidgetView(item: HomeItem, holder: WidgetHolder, visible: State<Bool
                     putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, w)
                     putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, h)
                     putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, h)
+                    if (Build.VERSION.SDK_INT >= 31) {
+                        putParcelableArrayList(
+                            android.appwidget.AppWidgetManager.OPTION_APPWIDGET_SIZES,
+                            arrayListOf(SizeF(w.toFloat(), h.toFloat())),
+                        )
+                    }
                 }
-                if (Build.VERSION.SDK_INT >= 31) v.updateAppWidgetSize(opts, listOf(SizeF(w.toFloat(), h.toFloat())))
-                else @Suppress("DEPRECATION") v.updateAppWidgetSize(opts, w, h, w, h)
+                // WidgetHolder zeroes the default host padding. updateAppWidgetSize would still
+                // subtract it from both dimensions, causing RemoteViews to pick a smaller layout.
+                v.updateAppWidgetOptions(opts)
             }
         },
     )
@@ -296,7 +346,15 @@ private class WidgetGroup(
     val label: String,
     val appIcon: ImageBitmap?,
     val providers: List<Pair<String, AppWidgetProviderInfo>>,
-)
+) {
+    fun initialWidgetPage(query: String): Int {
+        val search = query.trim()
+        if (search.isEmpty()) return 0
+        val exact = providers.indexOfFirst { it.first.equals(search, ignoreCase = true) }
+        if (exact >= 0) return exact
+        return providers.indexOfFirst { it.first.contains(search, ignoreCase = true) }.coerceAtLeast(0)
+    }
+}
 
 /**
  * Выбор виджета в стиле Apple iOS 26 (скриншот 3):
@@ -304,16 +362,22 @@ private class WidgetGroup(
  * 2) При выборе приложения — экран с каруселью предпросмотра виджетов, точками страниц и синей капсулой «⊕ Добавить виджет».
  */
 @Composable
-fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidgetProviderInfo) -> Unit) {
+fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidgetProviderInfo) -> Unit) =
+    WidgetPicker(vm.widgets, onDismiss, onPick)
+
+@Composable
+fun WidgetPicker(holder: WidgetHolder, onDismiss: () -> Unit, onPick: (AppWidgetProviderInfo) -> Unit) {
     val context = LocalContext.current
     val haptics = LocalHaptics.current
     val cs = MaterialTheme.colorScheme
     val dark = cs.surface.luminance() < 0.5f
 
-    val groups by produceState(emptyList<WidgetGroup>()) {
+    var reload by remember { mutableStateOf(0) }
+    val loaded by produceState<List<WidgetGroup>?>(null, reload) {
+        value = null
         value = withContext(Dispatchers.Default) {
             val pm = context.packageManager
-            vm.widgets.providers()
+            holder.providers()
                 .groupBy { it.provider.packageName }
                 .map { (pkg, list) ->
                     val ai = runCatching { pm.getApplicationInfo(pkg, 0) }.getOrNull()
@@ -321,7 +385,11 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
                     val iconBmp = ai?.let {
                         runCatching { pm.getApplicationIcon(it).toBitmap(112, 112).asImageBitmap() }.getOrNull()
                     }
-                    WidgetGroup(pkg, label, iconBmp, list.map { it.loadLabel(pm) to it }.sortedBy { it.first.lowercase() })
+                    val providers = list.map { info ->
+                        val title = runCatching { info.loadLabel(pm) }.getOrNull()?.takeIf { it.isNotBlank() } ?: label
+                        title to info
+                    }
+                    WidgetGroup(pkg, label, iconBmp, providers.sortedBy { it.first.lowercase() })
                 }
                 .sortedBy { it.label.lowercase() }
         }
@@ -334,6 +402,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
         if (selectedGroup != null) selectedGroup = null else onDismiss()
     }
 
+    val groups = loaded.orEmpty()
     val filtered = remember(groups, query) {
         if (query.isBlank()) groups
         else groups.filter { g ->
@@ -343,6 +412,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
     }
 
     val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val motion = MaterialTheme.motionScheme
     val sheetBg = if (glass) (if (dark) Color(0xFF1C1C1E) else Color.White) else cs.surfaceContainerLow
     val fg = if (glass) (if (dark) Color.White else Color(0xFF1C1C1E)) else cs.onSurface
@@ -419,7 +489,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
                                     onValueChange = { query = it },
                                     singleLine = true,
                                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = fg),
-                                    cursorBrush = SolidColor(if (glass) Color(0xFF007AFF) else cs.primary),
+                                    cursorBrush = SolidColor(if (glass) com.example.expressivelauncher.ui.theme.glassAccentColors().tint else cs.primary),
                                     modifier = Modifier.fillMaxWidth(),
                                     decorationBox = { inner ->
                                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -433,7 +503,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
                                             }
                                             if (query.isNotEmpty()) {
                                                 IconButton(onClick = { query = "" }, modifier = Modifier.size(32.dp)) {
-                                                    Icon(Icons.Rounded.Close, null, tint = subFg, modifier = Modifier.size(18.dp))
+                                                    Icon(Icons.Rounded.Close, stringResource(R.string.clear_search), tint = subFg, modifier = Modifier.size(18.dp))
                                                 }
                                             }
                                         }
@@ -447,6 +517,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
                                     if (widgetList.canScrollBackward) 1.dp else 0.dp,
                                     if (widgetList.canScrollForward) 1.dp else 0.dp,
                                     sheetBg,
+                                    enabled = !fx.lite,
                                 ),
                                 state = widgetList,
                                 contentPadding = PaddingValues(
@@ -457,6 +528,25 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
                                 ),
                                 verticalArrangement = Arrangement.spacedBy(if (glass) 0.dp else 2.dp),
                             ) {
+                                if (filtered.isEmpty()) {
+                                    item {
+                                        Column(
+                                            Modifier.fillMaxWidth().padding(24.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                        ) {
+                                            when {
+                                                loaded == null -> androidx.compose.material3.CircularProgressIndicator()
+                                                groups.isEmpty() -> {
+                                                    Text(stringResource(R.string.widget_list_empty), color = fg)
+                                                    androidx.compose.material3.TextButton(onClick = { reload++ }) {
+                                                        Text(stringResource(R.string.widget_list_retry))
+                                                    }
+                                                }
+                                                else -> Text(stringResource(R.string.nothing_found), color = fg)
+                                            }
+                                        }
+                                    }
+                                }
                                 itemsIndexed(filtered, key = { _, g -> g.pkg }) { index, g ->
                                     if (glass) {
                                         Row(
@@ -560,6 +650,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
                     } else {
                         WidgetGroupDetail(
                             group = group,
+                            initialPage = group.initialWidgetPage(query),
                             fg = fg,
                             subFg = subFg,
                             dark = dark,
@@ -587,7 +678,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
                 shape = sheetShape,
                 color = sheetBg,
                 contentColor = cs.onSurface,
-                shadowElevation = 6.dp,
+                shadowElevation = if (fx.lite) 0.dp else 6.dp,
                 modifier = sheetMod,
             ) { sheetContent() }
         }
@@ -597,6 +688,7 @@ fun WidgetPicker(vm: LauncherViewModel, onDismiss: () -> Unit, onPick: (AppWidge
 @Composable
 private fun WidgetGroupDetail(
     group: WidgetGroup,
+    initialPage: Int,
     fg: Color,
     subFg: Color,
     dark: Boolean,
@@ -607,9 +699,10 @@ private fun WidgetGroupDetail(
     val context = LocalContext.current
     val density = LocalDensity.current
     val haptics = LocalHaptics.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val cs = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
-    val pagerState = rememberPagerState { group.providers.size }
+    val pagerState = rememberPagerState(initialPage = initialPage) { group.providers.size }
     val currentPair = group.providers.getOrNull(pagerState.currentPage) ?: group.providers.first()
     val infoCur = currentPair.second
     val (spanW, spanH) = widgetDefaultSpan(infoCur, density.density)
@@ -638,13 +731,13 @@ private fun WidgetGroupDetail(
                         .size(34.dp)
                         .clip(CircleShape)
                         .background(if (dark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.06f))
-                        .clickable {
+                        .clickable(role = Role.Button) {
                             haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                             onBack()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Close, null, tint = subFg, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Rounded.Close, stringResource(R.string.cancel), tint = subFg, modifier = Modifier.size(18.dp))
                 }
             } else {
                 FilledTonalIconButton(
@@ -689,14 +782,19 @@ private fun WidgetGroupDetail(
             pageSpacing = 16.dp,
         ) { page ->
             val (_, info) = group.providers[page]
-            val preview by produceState<Bitmap?>(null, info) {
+            val preview by produceState<ImageBitmap?>(null, info) {
                 value = withContext(Dispatchers.Default) {
                     runCatching {
                         (info.loadPreviewImage(context, 0) ?: info.loadIcon(context, 0))?.let { d ->
                             val iw = d.intrinsicWidth.coerceAtLeast(1)
                             val ih = d.intrinsicHeight.coerceAtLeast(1)
-                            val k = minOf(620f / iw, 440f / ih)
-                            d.toBitmap((iw * k).toInt().coerceAtLeast(1), (ih * k).toInt().coerceAtLeast(1))
+                            val k = minOf(480f / iw, 340f / ih)
+                            val soft = d.toBitmap((iw * k).toInt().coerceAtLeast(1), (ih * k).toInt().coerceAtLeast(1))
+                            val hw = if (Build.VERSION.SDK_INT >= 28) soft.copy(Bitmap.Config.HARDWARE, false) else null
+                            if (hw != null) {
+                                soft.recycle()
+                                hw.asImageBitmap()
+                            } else soft.asImageBitmap()
                         }
                     }.getOrNull()
                 }
@@ -708,15 +806,19 @@ private fun WidgetGroupDetail(
                         Modifier
                             .fillMaxWidth(0.86f)
                             .heightIn(min = 160.dp, max = 260.dp)
-                            .shadow(16.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.18f))
+                            .then(
+                                if (fx.lite) Modifier else Modifier.shadow(16.dp, cardShape, ambientColor = Color.Black.copy(alpha = 0.18f), spotColor = Color.Black.copy(alpha = 0.18f))
+                            )
                             .clip(cardShape)
                             .background(if (glass) { if (dark) Color(0xFF2C2C2E) else Color.White } else cs.surfaceContainerHigh)
-                            .border(0.8.dp, if (dark) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.05f), cardShape)
+                            .border(0.8.dp, (if (dark) Color.White else Color.Black).copy(
+                                alpha = (if (dark) 0.12f else 0.05f) * com.example.expressivelauncher.ui.LocalSettings.current.glassHighlightStrength,
+                            ), cardShape)
                             .padding(18.dp),
                         contentAlignment = Alignment.Center,
                     ) {
                         preview?.let {
-                            Image(it.asImageBitmap(), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                            Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                         }
                     }
                 } else {
@@ -729,7 +831,7 @@ private fun WidgetGroupDetail(
                     ) {
                         Box(Modifier.fillMaxSize().padding(20.dp), contentAlignment = Alignment.Center) {
                             preview?.let {
-                                Image(it.asImageBitmap(), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                                Image(it, null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                             }
                         }
                     }
@@ -771,13 +873,14 @@ private fun WidgetGroupDetail(
         }
 
         if (glass) {
+            val ga = com.example.expressivelauncher.ui.theme.glassAccentColors()
             Box(
                 Modifier
                     .padding(bottom = 14.dp)
                     .fillMaxWidth()
                     .height(52.dp)
                     .clip(CircleShape)
-                    .background(Color(0xFF007AFF))
+                    .background(ga.button)
                     .clickable {
                         haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                         onPick(currentPair.second)
@@ -785,10 +888,10 @@ private fun WidgetGroupDetail(
                 contentAlignment = Alignment.Center,
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Icon(Icons.Rounded.AddCircle, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.AddCircle, null, tint = ga.onButton, modifier = Modifier.size(20.dp))
                     Text(
                         stringResource(R.string.widget_add_button),
-                        color = Color.White,
+                        color = ga.onButton,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )

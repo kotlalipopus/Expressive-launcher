@@ -42,7 +42,7 @@ data class ThemeSpec(
     val uniformCorner: Dp?,
     /** Тени под панелями и меню. */
     val shadows: Boolean,
-    /** Упрощённая графика: без размытия, без пружин, короткие fade/scale. */
+    /** Упрощённая графика без размытия и тяжёлых теней. Анимации задаются отдельно. */
     val lite: Boolean,
     /** Своя анимация «значок → окно» (LaunchPortal); иначе система раскрывает окно из значка. */
     val portalLaunch: Boolean,
@@ -88,10 +88,6 @@ data class ThemeSpec(
                 iconShape = s.liteIconShape,
                 blurBackground = false,
                 motion = MotionStyle.STANDARD,
-                animBounce = 0f,
-                wakeWave = false,
-                homeOpenAnim = HomeOpenAnim.OFF,
-                pageTransition = PageTransition.SLIDE,
                 // Как стоковый Pixel: значки дока прямо на обоях, без панели; под ними отдельная сплошная
                 // строка поиска. Все поверхности непрозрачные, скругление умеренное и одинаковое
                 dockBackground = false,
@@ -127,8 +123,8 @@ object LauncherThemes {
         shadows = false,
         lite = false,
         portalLaunch = true,
-        colorOptions = false,
-        options = listOf(ThemeOption.BLUR_STRENGTH, ThemeOption.GLASS_OPACITY, ThemeOption.GLASS_ICONS),
+        colorOptions = true,
+        options = listOf(ThemeOption.BLUR_STRENGTH, ThemeOption.GLASS_OPACITY, ThemeOption.GLASS_ICONS, ThemeOption.DYNAMIC_COLOR, ThemeOption.ACCENT),
     )
 
     val Expressive = ThemeSpec(
@@ -163,7 +159,7 @@ object LauncherThemes {
         uniformCorner = 16.dp,
         shadows = false,
         lite = true,
-        portalLaunch = false,
+        portalLaunch = true,
         colorOptions = true,
         options = listOf(ThemeOption.DYNAMIC_COLOR, ThemeOption.ACCENT),
     )

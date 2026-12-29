@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lock_video_pick">Videohintergrund auswählen</string>
+    <string name="lock_video_hint">Nur für den Launcher-Sperrbildschirm. Läuft stumm in einer Schleife; der Android-Sperrbildschirm bleibt unverändert.</string>
+    <string name="lock_video_remove">Videohintergrund entfernen</string>
+    <string name="lock_video_remove_hint">Vorheriges statisches Sperrbild verwenden</string>
+    <string name="lock_video_applied">Videohintergrund angewendet</string>
+    <string name="lock_video_failed">Wähle ein abspielbares Video mit bis zu 60 Sekunden, 64 MB und 2560 Pixeln pro Seite.</string>
+</resources>

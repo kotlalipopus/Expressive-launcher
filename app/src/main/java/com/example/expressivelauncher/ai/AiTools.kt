@@ -1,5 +1,9 @@
 package com.example.expressivelauncher.ai
 
+import com.example.expressivelauncher.data.uiString
+
+import com.example.expressivelauncher.data.effectiveIconScale
+
 import android.appwidget.AppWidgetProviderInfo
 import android.content.Context
 import android.content.Intent
@@ -31,20 +35,27 @@ import com.example.expressivelauncher.data.AppInfo
 import com.example.expressivelauncher.data.AppLanguage
 import com.example.expressivelauncher.data.AppStyle
 import com.example.expressivelauncher.data.AppStyles
+import com.example.expressivelauncher.data.BarSlot
+import com.example.expressivelauncher.data.BarStyle
 import com.example.expressivelauncher.data.ClockAlign
 import com.example.expressivelauncher.data.ClockStyle
 import com.example.expressivelauncher.data.ColorSource
 import com.example.expressivelauncher.data.DesktopPlugins
 import com.example.expressivelauncher.data.DrawerSort
 import com.example.expressivelauncher.data.DrawerStyle
+import com.example.expressivelauncher.data.GLASS_ICON_PACK
 import com.example.expressivelauncher.data.GestureAction
 import com.example.expressivelauncher.data.GlassIconStyle
 import com.example.expressivelauncher.data.GridLogic
 import com.example.expressivelauncher.data.HapticLevel
 import com.example.expressivelauncher.data.HomeItem
+import com.example.expressivelauncher.data.HomeMenuStyle
+import com.example.expressivelauncher.data.HomeOpenAnim
 import com.example.expressivelauncher.data.IconHighlight
 import com.example.expressivelauncher.data.IconShape
 import com.example.expressivelauncher.data.ItemType
+import com.example.expressivelauncher.data.LOCK_CLOCK_DEFAULT_MAX_HEIGHT
+import com.example.expressivelauncher.data.LOCK_CLOCK_GLASS_MAX_HEIGHT
 import com.example.expressivelauncher.data.LaunchAnimStyle
 import com.example.expressivelauncher.data.LaunchCornerPreset
 import com.example.expressivelauncher.data.LauncherStyle
@@ -53,17 +64,28 @@ import com.example.expressivelauncher.data.LockShortcut
 import com.example.expressivelauncher.data.LockUnlockStyle
 import com.example.expressivelauncher.data.MotionStyle
 import com.example.expressivelauncher.data.PageTransition
+import com.example.expressivelauncher.data.PowerSaveMotion
+import com.example.expressivelauncher.data.PowerSaveTrigger
 import com.example.expressivelauncher.data.SearchEngines
 import com.example.expressivelauncher.data.SearchLogic
 import com.example.expressivelauncher.data.SearchPosition
 import com.example.expressivelauncher.data.Settings
+import com.example.expressivelauncher.data.TabletMode
+import com.example.expressivelauncher.data.TabletPrefs
 import com.example.expressivelauncher.data.ThemeMode
+import com.example.expressivelauncher.data.UnlockRippleOrigin
 import com.example.expressivelauncher.data.displayLabel
+import com.example.expressivelauncher.data.doubleTapLauncherComponents
+import com.example.expressivelauncher.data.withBuiltInDoubleTapAction
+import com.example.expressivelauncher.data.withDoubleTapApp
 import com.example.expressivelauncher.data.withIconShape
 import com.example.expressivelauncher.ui.components.BuiltinWallpaper
 import com.example.expressivelauncher.ui.components.CustomWallpaper
+import com.example.expressivelauncher.ui.components.LockVideoWallpaper
 import com.example.expressivelauncher.ui.home.HomeActions
 import com.example.expressivelauncher.ui.home.SearchLaunch
+import com.example.expressivelauncher.ui.motion.AdaptiveMotion
+import com.example.expressivelauncher.ui.settings.SettingsPage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -113,6 +135,7 @@ interface AiHostBridge {
     fun openWallpaperSheet()
     fun launchApp(app: AppInfo)
     fun navigateToPage(page: Int)
+    fun enterFreeLayout() {}
 }
 
 /**
@@ -135,12 +158,17 @@ internal class AiToolExecutor(
     fun buildCompactContext(): JSONObject {
         val s = vm.settings.value
         val items = vm.items.value
+        val tc = TabletPrefs.config
         return JSONObject().apply {
             put("style", s.style.name)
             put("themeMode", s.themeMode.name)
             put("amoled", s.amoled)
+            put("font", s.font.name)
             put("iconShape", s.iconShape.name)
             put("iconScale", (s.iconScale * 100).toInt() / 100.0)
+            s.homeIconScale?.let { put("homeIconScale", (it * 100).toInt() / 100.0) }
+            s.dockIconScale?.let { put("dockIconScale", (it * 100).toInt() / 100.0) }
+            s.drawerIconScale?.let { put("drawerIconScale", (it * 100).toInt() / 100.0) }
             put("themedIcons", s.themedIcons)
             put("showHomeLabels", s.showHomeLabels)
             put("grid", "${s.columns}x${s.rows}")
@@ -149,6 +177,12 @@ internal class AiToolExecutor(
             put("clockStyle", s.clockStyle.name)
             put("blurBackground", s.blurBackground)
             put("blurEverywhere", s.blurEverywhere)
+            put("powerSave", s.powerSaveTrigger.name)
+            put("adaptiveMotion", AdaptiveMotion.enabled)
+            put("tabletMode", tc.mode.name)
+            put("tabletTaskbar", tc.taskbar)
+            put("lockUnlockStyle", s.lockScreen.unlockStyle.name)
+            put("lockAutoAuth", s.lockScreen.autoAuthOnWake)
             put("pages", GridLogic.pageCount(items))
             put("currentPage", host.currentPage)
             put("widgetsOnHome", items.count { it.type == ItemType.WIDGET })
@@ -185,6 +219,8 @@ internal class AiToolExecutor(
             "configure_gestures" -> toolConfigureGestures(call.id, args)
             "configure_haptics" -> toolConfigureHaptics(call.id, args)
             "configure_lockscreen" -> toolConfigureLockscreen(call.id, args)
+            "configure_power_saver" -> toolConfigurePowerSaver(call.id, args)
+            "configure_tablet" -> toolConfigureTablet(call.id, args)
             "organize_home_screen" -> toolOrganizeHomeScreen(call.id, args)
             "manage_hidden_apps" -> toolManageHiddenApps(call.id, args)
             "change_wallpaper" -> toolChangeWallpaper(call.id, args)
@@ -364,6 +400,11 @@ internal class AiToolExecutor(
     }
 
     private fun toolConfigureDock(id: String, args: JSONObject): ToolExecutionResult {
+        val addQuery = args.optString("add_app").trim()
+        val removeQuery = args.optString("remove_app").trim()
+        if (vm.settings.value.lockLayout && (addQuery.isNotEmpty() || removeQuery.isNotEmpty())) {
+            return fail(id, "configure_dock", layoutLockedText())
+        }
         val snap = recordSnapshot(if (isRu) "Изменены настройки дока" else "Updated dock")
         val changes = ArrayList<String>()
         vm.updateSettings { s ->
@@ -371,12 +412,20 @@ internal class AiToolExecutor(
             if (args.has("show")) { val v = args.getBoolean("show"); n = n.copy(showDock = v); changes += if (isRu) (if (v) "док показан" else "док скрыт") else (if (v) "dock shown" else "dock hidden") }
             if (args.has("background")) { val v = args.getBoolean("background"); n = n.copy(dockBackground = v); changes += if (isRu) (if (v) "фон дока вкл" else "фон дока выкл") else "dock background" }
             if (args.has("opacity")) { val v = args.getDouble("opacity").toFloat().coerceIn(0f, 1f); n = n.copy(dockOpacity = v); changes += "${(v * 100).toInt()}%" }
-            if (args.has("radius")) { val v = args.getInt("radius").coerceIn(8, 48); n = n.copy(dockRadius = v); changes += "${v}dp" }
-            if (args.has("height")) { val v = args.getInt("height").coerceIn(64, 112); n = n.copy(dockHeight = v); changes += "${v}dp" }
-            if (args.has("count")) { val v = args.getInt("count").coerceIn(3, 6); n = n.copy(dockCount = v); changes += if (isRu) "$v слотов" else "$v slots" }
+            if (args.has("glass_dock_auto")) { val v = args.getBoolean("glass_dock_auto"); n = n.copy(glassDockAuto = v); changes += if (isRu) (if (v) "авто-скругление вкл" else "авто-скругление выкл") else "auto dock radius" }
+            if (args.has("radius")) { val v = args.getInt("radius").coerceIn(0, 48); n = n.copy(dockRadius = v); changes += "${v}dp" }
+            if (args.has("height")) {
+                val v = args.getInt("height").coerceIn(40, 130)
+                n = if (n.style == LauncherStyle.LIQUID_GLASS && n.glassReferenceLayout) {
+                    n.copy(glassDockHeight = v)
+                } else {
+                    n.copy(dockHeight = v)
+                }
+                changes += "${v}dp"
+            }
+            if (args.has("count")) { val v = args.getInt("count").coerceIn(3, 8); n = n.copy(dockCount = v); changes += if (isRu) "$v слотов" else "$v slots" }
             n
         }
-        val addQuery = args.optString("add_app").trim()
         if (addQuery.isNotEmpty()) {
             val app = resolveApp(addQuery)
             if (app != null && vm.addAppToDock(app)) {
@@ -385,7 +434,6 @@ internal class AiToolExecutor(
                 return fail(id, "configure_dock", if (isRu) "Не удалось добавить «$addQuery» в док (возможно, док заполнен)" else "Could not add '$addQuery' to dock")
             }
         }
-        val removeQuery = args.optString("remove_app").trim()
         if (removeQuery.isNotEmpty()) {
             val dockItem = vm.items.value.firstOrNull { it.inDock && itemDisplayName(it).contains(removeQuery, ignoreCase = true) }
             if (dockItem != null) {
@@ -480,12 +528,51 @@ internal class AiToolExecutor(
             }
             if (args.has("scale")) {
                 val sc = args.getDouble("scale").toFloat().coerceIn(0.70f, 1.30f)
-                n = n.copy(iconScale = sc)
+                n = n.copy(iconScale = sc, homeIconScale = null, dockIconScale = null, drawerIconScale = null)
                 changes += "${(sc * 100).toInt()}%"
             } else if (args.has("delta")) {
-                val sc = (n.iconScale + args.getDouble("delta").toFloat()).coerceIn(0.70f, 1.30f)
-                n = n.copy(iconScale = sc)
+                val delta = args.getDouble("delta").toFloat()
+                fun shift(value: Float): Float = effectiveIconScale(value, value + delta)
+                val sc = shift(n.iconScale)
+                n = n.copy(
+                    iconScale = sc,
+                    homeIconScale = n.homeIconScale?.let(::shift),
+                    dockIconScale = n.dockIconScale?.let(::shift),
+                    drawerIconScale = n.drawerIconScale?.let(::shift),
+                )
                 changes += "${(sc * 100).toInt()}%"
+            }
+            if (args.has("home_scale")) {
+                val sc = args.getDouble("home_scale").toFloat().coerceIn(0.70f, 1.30f)
+                n = n.copy(homeIconScale = sc)
+                changes += if (isRu) "стол ${(sc * 100).toInt()}%" else "home ${(sc * 100).toInt()}%"
+            }
+            if (args.has("dock_scale")) {
+                val sc = args.getDouble("dock_scale").toFloat().coerceIn(0.70f, 1.30f)
+                n = n.copy(dockIconScale = sc)
+                changes += if (isRu) "док ${(sc * 100).toInt()}%" else "dock ${(sc * 100).toInt()}%"
+            }
+            if (args.has("drawer_scale")) {
+                val sc = args.getDouble("drawer_scale").toFloat().coerceIn(0.70f, 1.30f)
+                n = n.copy(drawerIconScale = sc)
+                changes += if (isRu) "меню ${(sc * 100).toInt()}%" else "drawer ${(sc * 100).toInt()}%"
+            }
+            if (args.has("icon_pack")) {
+                val raw = args.optString("icon_pack").trim().lowercase()
+                when (raw) {
+                    "glass", "ios26", "ios", GLASS_ICON_PACK -> {
+                        n = n.copy(glassIconTheme = GLASS_ICON_PACK)
+                        if (n.style == LauncherStyle.LIQUID_GLASS) n = n.withIconTheme(GLASS_ICON_PACK)
+                        changes += if (isRu) "пак iOS 26" else "iOS 26 pack"
+                    }
+                    "system", "default", "" -> {
+                        n = n.withIconTheme("")
+                        changes += if (isRu) "системные значки" else "system icons"
+                    }
+                }
+            }
+            if (args.has("icon_theme_mask")) {
+                n = n.copy(iconThemeMask = args.getBoolean("icon_theme_mask"))
             }
             if (args.has("themed_icons")) {
                 val v = args.getBoolean("themed_icons")
@@ -671,6 +758,10 @@ internal class AiToolExecutor(
     }
 
     private fun toolConfigureFolder(id: String, args: JSONObject): ToolExecutionResult {
+        val remApp = args.optString("remove_app").trim()
+        if (vm.settings.value.lockLayout && (args.has("large") || remApp.isNotEmpty())) {
+            return fail(id, "configure_folder", layoutLockedText())
+        }
         val name = args.optString("folder_name").trim()
         val folder = vm.items.value.firstOrNull {
             it.type == ItemType.FOLDER && (name.isEmpty() || it.title.equals(name, ignoreCase = true) || it.title.contains(name, ignoreCase = true))
@@ -679,7 +770,6 @@ internal class AiToolExecutor(
         if (args.has("large")) vm.setFolderSize(folder.id, args.getBoolean("large"))
         if (args.has("columns")) vm.setFolderColumns(folder.id, args.getInt("columns"))
         if (args.has("show_label")) vm.setFolderLabel(folder.id, args.getBoolean("show_label"))
-        val remApp = args.optString("remove_app").trim()
         if (remApp.isNotEmpty()) {
             val app = resolveApp(remApp)
             if (app != null && app.key in folder.children) vm.removeFromFolder(folder.id, app.key)
@@ -695,7 +785,7 @@ internal class AiToolExecutor(
             var n = s
             args.optString("font").takeIf { it.isNotEmpty() }?.let { raw ->
                 AppFont.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { f ->
-                    n = n.copy(font = f)
+                    n = n.copy(font = f, fontCustomized = true)
                     changes += f.name.lowercase()
                 }
             }
@@ -781,17 +871,40 @@ internal class AiToolExecutor(
         fun parseAction(key: String, cur: GestureAction): GestureAction {
             val raw = args.optString(key).trim()
             if (raw.isEmpty()) return cur
-            return GestureAction.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) } ?: cur
+            return GestureAction.entries.firstOrNull { it != GestureAction.OPEN_APP && it.name.equals(raw, ignoreCase = true) } ?: cur
         }
-        vm.updateSettings { s ->
-            s.copy(
-                swipeUp = parseAction("swipe_up", s.swipeUp),
-                swipeDown = parseAction("swipe_down", s.swipeDown),
-                doubleTap = parseAction("double_tap", s.doubleTap),
-            )
+        val doubleTapRaw = args.optString("double_tap").trim()
+        val doubleTapAppQuery = args.optString("double_tap_app").trim()
+        val changes = ArrayList<String>()
+        if (doubleTapAppQuery.isNotEmpty() || doubleTapRaw.equals("OPEN_APP", ignoreCase = true)) {
+            if (doubleTapAppQuery.isEmpty()) {
+                return fail(id, "configure_gestures", if (isRu) "Укажите приложение для запуска по двойному касанию" else "Specify an app for double tap")
+            }
+            val app = resolveApp(doubleTapAppQuery)
+                ?: return fail(id, "configure_gestures", if (isRu) "Приложение «$doubleTapAppQuery» не найдено" else "App '$doubleTapAppQuery' not found")
+            if (app.component !in doubleTapLauncherComponents(context)) {
+                return fail(id, "configure_gestures", if (isRu) "«${app.displayLabel}» нельзя назначить на двойное касание" else "'${app.displayLabel}' cannot be assigned to double tap")
+            }
+            vm.updateSettings { s ->
+                s.copy(
+                    swipeUp = parseAction("swipe_up", s.swipeUp),
+                    swipeDown = parseAction("swipe_down", s.swipeDown),
+                ).withDoubleTapApp(app.key)
+            }
+            changes += if (isRu) "2 тапа → ${app.displayLabel}" else "double tap → ${app.displayLabel}"
+        } else {
+            vm.updateSettings { s ->
+                val next = s.copy(
+                    swipeUp = parseAction("swipe_up", s.swipeUp),
+                    swipeDown = parseAction("swipe_down", s.swipeDown),
+                )
+                if (doubleTapRaw.isNotEmpty()) next.withBuiltInDoubleTapAction(parseAction("double_tap", s.doubleTap))
+                else next
+            }
         }
         val title = if (isRu) "Жесты обновлены" else "Gestures updated"
-        return ok(id, "configure_gestures", title, JSONObject().put("ok", true), snapshotId = snap.id)
+        val sub = changes.joinToString(" · ")
+        return ok(id, "configure_gestures", title, JSONObject().put("ok", true).put("changes", sub), subtitle = sub, snapshotId = snap.id)
     }
 
     private fun toolConfigureHaptics(id: String, args: JSONObject): ToolExecutionResult {
@@ -829,6 +942,25 @@ internal class AiToolExecutor(
             args.optString("unlock_style").takeIf { it.isNotEmpty() }?.let { raw ->
                 LockUnlockStyle.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { l = l.copy(unlockStyle = it) }
             }
+            if (args.has("unlock_shape")) l = l.copy(unlockShape = args.getBoolean("unlock_shape"))
+            if (args.has("auto_auth_on_wake")) l = l.copy(autoAuthOnWake = args.getBoolean("auto_auth_on_wake"))
+            if (args.has("fingerprint_size")) l = l.copy(fingerprintSize = args.getDouble("fingerprint_size").toFloat().coerceIn(0.6f, 1.6f))
+            if (args.has("fingerprint_offset_y")) l = l.copy(fingerprintOffsetY = args.getDouble("fingerprint_offset_y").toFloat().coerceIn(-36f, 240f))
+            if (args.has("notifications_position")) l = l.copy(notificationsPosition = args.getDouble("notifications_position").toFloat().coerceIn(0f, 1f))
+            if (args.has("clock_width")) l = l.copy(width = args.getDouble("clock_width").toFloat().coerceIn(0.6f, 1.2f))
+            if (args.has("clock_height")) {
+                val maxH = if (l.face == LockClockFace.LIQUID) LOCK_CLOCK_GLASS_MAX_HEIGHT else LOCK_CLOCK_DEFAULT_MAX_HEIGHT
+                l = l.copy(height = args.getDouble("clock_height").toFloat().coerceIn(0.7f, maxH))
+            }
+            if (args.has("clock_depth")) l = l.copy(depth = args.getDouble("clock_depth").toFloat().coerceIn(0.5f, 1.9f))
+            if (args.has("clock_roundness")) l = l.copy(roundness = args.getDouble("clock_roundness").toFloat().coerceIn(0f, 1f))
+            if (args.has("clock_color_hex")) {
+                val hex = args.optString("clock_color_hex").trim()
+                if (hex.isEmpty() || hex.equals("auto", ignoreCase = true)) l = l.copy(clockColor = 0)
+                else parseHexColor(hex)?.let { l = l.copy(clockColor = it, useAccent = false) }
+            }
+            if (args.has("clock_opacity")) l = l.copy(clockOpacity = args.getDouble("clock_opacity").toFloat().coerceIn(0f, 1f))
+            if (args.has("clock_blur")) l = l.copy(clockBlur = args.getDouble("clock_blur").toFloat().coerceIn(0f, 1f))
             if (args.has("use_accent")) l = l.copy(useAccent = args.getBoolean("use_accent"), clockColor = 0)
             args.optString("left_shortcut").takeIf { it.isNotEmpty() }?.let { raw ->
                 LockShortcut.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { l = l.copy(leftShortcut = it) }
@@ -838,10 +970,132 @@ internal class AiToolExecutor(
             }
             s.copy(lockScreen = l)
         }
+        if (args.optBoolean("clear_video_wallpaper", false)) {
+            LockVideoWallpaper.clear(context)
+        }
         val preview = args.optBoolean("preview", false)
         if (preview) actions.previewLockScreen()
         val title = if (isRu) "Экран блокировки обновлён" else "Lock screen updated"
         return ok(id, "configure_lockscreen", title, JSONObject().put("ok", true), snapshotId = snap.id, closeAfter = preview)
+    }
+
+    private fun toolConfigurePowerSaver(id: String, args: JSONObject): ToolExecutionResult {
+        val prevAdaptive = AdaptiveMotion.enabled
+        val snap = AiSnapshot(
+            summary = if (isRu) "Энергосбережение обновлено" else "Power saver updated",
+            settings = vm.settings.value,
+            items = vm.items.value,
+            adaptiveMotion = if (args.has("adaptive_motion")) prevAdaptive else null,
+        )
+        undoManager.push(snap)
+        val changes = ArrayList<String>()
+        vm.updateSettings { s ->
+            var n = s
+            args.optString("trigger").takeIf { it.isNotEmpty() }?.let { raw ->
+                PowerSaveTrigger.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { t ->
+                    n = n.copy(powerSaveTrigger = t, liteOnPowerSave = t != PowerSaveTrigger.OFF)
+                    changes += when (t) {
+                        PowerSaveTrigger.SYSTEM -> if (isRu) "Авто" else "System"
+                        PowerSaveTrigger.ALWAYS -> if (isRu) "Всегда" else "Always"
+                        PowerSaveTrigger.OFF -> if (isRu) "Выкл" else "Off"
+                    }
+                }
+            }
+            args.optString("motion").takeIf { it.isNotEmpty() }?.let { raw ->
+                PowerSaveMotion.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { m ->
+                    n = n.copy(powerSaveMotion = m)
+                    changes += m.name.lowercase()
+                }
+            }
+            if (args.has("simplify_graphics")) n = n.copy(powerSaveSimplifyGraphics = args.getBoolean("simplify_graphics"))
+            if (args.has("cap_refresh")) n = n.copy(powerSaveCapRefresh = args.getBoolean("cap_refresh"))
+            if (args.has("amoled")) n = n.copy(powerSaveAmoled = args.getBoolean("amoled"))
+            if (args.has("pause_background")) n = n.copy(powerSavePauseBackground = args.getBoolean("pause_background"))
+            n
+        }
+        if (args.has("adaptive_motion")) {
+            val v = args.getBoolean("adaptive_motion")
+            AdaptiveMotion.setEnabled(context, v)
+            changes += if (isRu) (if (v) "адаптивная плавность вкл" else "адаптивная плавность выкл") else "adaptive motion"
+        }
+        val title = if (isRu) "Энергосбережение обновлено" else "Power saver updated"
+        val sub = changes.joinToString(" · ")
+        return ok(id, "configure_power_saver", title, JSONObject().put("ok", true).put("changes", sub), subtitle = sub, snapshotId = snap.id)
+    }
+
+    private fun toolConfigureTablet(id: String, args: JSONObject): ToolExecutionResult {
+        TabletPrefs.init(context)
+        val prevConfig = TabletPrefs.config
+        val snap = AiSnapshot(
+            summary = if (isRu) "Планшетный режим обновлён" else "Tablet mode updated",
+            settings = vm.settings.value,
+            items = vm.items.value,
+            tabletConfig = prevConfig,
+        )
+        undoManager.push(snap)
+        val changes = ArrayList<String>()
+        TabletPrefs.update { cur ->
+            var c = cur
+            args.optString("mode").takeIf { it.isNotEmpty() }?.let { raw ->
+                TabletMode.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { m ->
+                    c = c.copy(mode = m)
+                    changes += m.name.lowercase()
+                }
+            }
+            if (args.has("rotate")) c = c.copy(rotate = args.getBoolean("rotate"))
+            if (args.has("taskbar")) {
+                val v = args.getBoolean("taskbar")
+                c = c.copy(taskbar = v)
+                changes += if (isRu) (if (v) "панель задач вкл" else "панель задач выкл") else "taskbar"
+            }
+            if (args.has("taskbar_auto_size") && args.getBoolean("taskbar_auto_size")) {
+                c = c.copy(taskbarSizeDp = 0)
+            } else if (args.has("taskbar_size")) {
+                val sz = args.getInt("taskbar_size").coerceIn(40, 112)
+                c = c.copy(taskbarSizeDp = sz)
+                changes += "${sz}dp"
+            }
+            if (args.has("magnify")) c = c.copy(magnify = args.getBoolean("magnify"))
+            if (args.has("show_running")) c = c.copy(showRunning = args.getBoolean("show_running"))
+            if (args.has("labels")) c = c.copy(labels = args.getBoolean("labels"))
+            if (args.has("auto_hide")) c = c.copy(autoHide = args.getBoolean("auto_hide"))
+            if (args.has("group_size")) c = c.copy(groupSize = args.getInt("group_size").coerceIn(0, 8))
+            var buttons = c.buttons
+            args.optString("button_style").takeIf { it.isNotEmpty() }?.let { raw ->
+                BarStyle.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { st ->
+                    buttons = buttons.copy(style = st)
+                    changes += st.name.lowercase()
+                }
+            }
+            if (args.has("show_drawer_btn")) buttons = buttons.visibility(BarSlot.DRAWER, args.getBoolean("show_drawer_btn"))
+            if (args.has("show_search_btn")) buttons = buttons.visibility(BarSlot.SEARCH, args.getBoolean("show_search_btn"))
+            if (args.has("show_sidebar_btn")) buttons = buttons.visibility(BarSlot.SIDEBAR, args.getBoolean("show_sidebar_btn"))
+            if (args.has("show_split_btn")) buttons = buttons.visibility(BarSlot.SPLIT, args.getBoolean("show_split_btn"))
+            c = c.copy(buttons = buttons)
+            if (args.has("sidebar")) c = c.copy(sidebar = args.getBoolean("sidebar"))
+            args.optString("sidebar_side").takeIf { it.isNotEmpty() }?.let { raw ->
+                when (raw.lowercase()) {
+                    "left", "start" -> c = c.copy(sidebarEnd = false)
+                    "right", "end" -> c = c.copy(sidebarEnd = true)
+                }
+            }
+            if (args.has("gestures")) c = c.copy(gestures = args.getBoolean("gestures"))
+            if (args.has("hotkeys")) c = c.copy(hotkeys = args.getBoolean("hotkeys"))
+            c
+        }
+        if (args.optBoolean("clear_floating_widgets", false)) {
+            val existing = TabletPrefs.floating.toList()
+            existing.forEach {
+                TabletPrefs.removeFloating(it.widgetId)
+                vm.widgets.delete(it.widgetId)
+            }
+            if (existing.isNotEmpty()) {
+                changes += if (isRu) "убраны плавающие виджеты (${existing.size})" else "cleared ${existing.size} floating widgets"
+            }
+        }
+        val title = if (isRu) "Планшетный режим обновлён" else "Tablet mode updated"
+        val sub = changes.joinToString(" · ")
+        return ok(id, "configure_tablet", title, JSONObject().put("ok", true).put("changes", sub), subtitle = sub, snapshotId = snap.id)
     }
 
     private fun toolOrganizeHomeScreen(id: String, args: JSONObject): ToolExecutionResult {
@@ -976,6 +1230,23 @@ internal class AiToolExecutor(
             args.optString("button_placement").takeIf { it.isNotEmpty() }?.let { raw ->
                 AiButtonPlacement.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { n = n.copy(aiButtonPlacement = it) }
             }
+            if (args.has("share_app_list")) n = n.copy(aiShareAppList = args.getBoolean("share_app_list"))
+            args.optString("pro_model").trim().takeIf { it.isNotEmpty() }?.let { raw ->
+                val resolved = if (raw.equals("auto", ignoreCase = true) || raw.equals("авто", ignoreCase = true)) {
+                    "auto"
+                } else {
+                    val models = ExpressiveSupportClient.status.value.proModels
+                    models.firstOrNull {
+                        it.id.equals(raw, ignoreCase = true) ||
+                            it.name.equals(raw, ignoreCase = true) ||
+                            it.nameEn.equals(raw, ignoreCase = true) ||
+                            it.icon.equals(raw, ignoreCase = true) ||
+                            it.name.contains(raw, ignoreCase = true) ||
+                            it.id.contains(raw, ignoreCase = true)
+                    }?.id ?: raw.take(64)
+                }
+                n = n.copy(aiProModel = resolved)
+            }
             n
         }
         val title = if (isRu) "Настройки Кумо обновлены" else "Kumo settings updated"
@@ -1100,9 +1371,9 @@ internal class AiToolExecutor(
         var cols = vm.settings.value.columns
         var rows = vm.settings.value.rows
         vm.updateSettings { s ->
-            cols = if (args.has("columns")) args.getInt("columns").coerceIn(3, 6) else s.columns
-            rows = if (args.has("rows")) args.getInt("rows").coerceIn(4, 8) else s.rows
-            val pad = if (args.has("padding")) args.getInt("padding").coerceIn(0, 24) else s.gridPadding
+            cols = if (args.has("columns")) args.getInt("columns").coerceIn(3, 7) else s.columns
+            rows = if (args.has("rows")) args.getInt("rows").coerceIn(4, 9) else s.rows
+            val pad = if (args.has("padding")) args.getInt("padding").coerceIn(0, 32) else s.gridPadding
             s.copy(columns = cols, rows = rows, gridPadding = pad)
         }
         val title = if (isRu) "Сетка: $cols × $rows" else "Grid: $cols × $rows"
@@ -1110,7 +1381,14 @@ internal class AiToolExecutor(
     }
 
     private fun toolConfigureEffects(id: String, args: JSONObject): ToolExecutionResult {
-        val snap = recordSnapshot(if (isRu) "Изменены эффекты и анимации" else "Effects updated")
+        val prevAdaptive = AdaptiveMotion.enabled
+        val snap = AiSnapshot(
+            summary = if (isRu) "Изменены эффекты и анимации" else "Effects updated",
+            settings = vm.settings.value,
+            items = vm.items.value,
+            adaptiveMotion = if (args.has("adaptive_motion")) prevAdaptive else null,
+        )
+        undoManager.push(snap)
         vm.updateSettings { s ->
             var n = s
             if (args.has("blur_background")) n = n.copy(blurBackground = args.getBoolean("blur_background"))
@@ -1119,6 +1397,8 @@ internal class AiToolExecutor(
             if (args.has("glow_strength")) n = n.copy(glowStrength = args.getDouble("glow_strength").toFloat().coerceIn(0f, 1f))
             if (args.has("corner_scale")) n = n.copy(cornerScale = args.getDouble("corner_scale").toFloat().coerceIn(0.5f, 1.5f))
             if (args.has("glass_opacity")) n = n.copy(glassOpacity = args.getDouble("glass_opacity").toFloat().coerceIn(0.15f, 0.85f))
+            if (args.has("glass_fluidity")) n = n.copy(glassFluidity = args.getDouble("glass_fluidity").toFloat().coerceIn(0f, 2.5f))
+            if (args.has("glass_highlight_strength")) n = n.copy(glassHighlightStrength = args.getDouble("glass_highlight_strength").toFloat().coerceIn(0f, 1.5f))
             args.optString("glass_icon_style").takeIf { it.isNotEmpty() }?.let { raw ->
                 GlassIconStyle.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { n = n.copy(glassIconStyle = it) }
             }
@@ -1138,7 +1418,22 @@ internal class AiToolExecutor(
             }
             if (args.has("launch_animation")) n = n.copy(launchAnimation = args.getBoolean("launch_animation"))
             if (args.has("wake_wave")) n = n.copy(wakeWave = args.getBoolean("wake_wave"))
+            args.optString("home_open_anim").takeIf { it.isNotEmpty() }?.let { raw ->
+                HomeOpenAnim.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { a ->
+                    n = n.copy(homeOpenAnim = a, wakeWave = a != HomeOpenAnim.OFF)
+                }
+            }
+            args.optString("unlock_ripple_origin").takeIf { it.isNotEmpty() }?.let { raw ->
+                UnlockRippleOrigin.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { o ->
+                    n = n.copy(unlockRippleOrigin = o)
+                }
+            }
+            if (args.has("unlock_ripple_speed")) n = n.copy(unlockRippleSpeed = args.getDouble("unlock_ripple_speed").toFloat().coerceIn(0.5f, 2.0f))
+            if (args.has("unlock_ripple_intensity")) n = n.copy(unlockRippleIntensity = args.getDouble("unlock_ripple_intensity").toFloat().coerceIn(0.2f, 1.5f))
             n
+        }
+        if (args.has("adaptive_motion")) {
+            AdaptiveMotion.setEnabled(context, args.getBoolean("adaptive_motion"))
         }
         val title = if (isRu) "Эффекты и анимации обновлены" else "Effects & animations updated"
         return ok(id, "configure_effects", title, JSONObject().put("ok", true), snapshotId = snap.id)
@@ -1160,6 +1455,9 @@ internal class AiToolExecutor(
             if (args.has("show_search_pill")) n = n.copy(showSearchPill = args.getBoolean("show_search_pill"))
             if (args.has("search_google")) n = n.copy(searchGoogle = args.getBoolean("search_google"))
             if (args.has("show_page_indicator")) n = n.copy(showPageIndicator = args.getBoolean("show_page_indicator"))
+            args.optString("home_menu_style").takeIf { it.isNotEmpty() }?.let { raw ->
+                HomeMenuStyle.entries.firstOrNull { it.name.equals(raw, ignoreCase = true) }?.let { n = n.copy(homeMenuStyle = it) }
+            }
             n
         }
         val title = if (isRu) "Часы и поиск обновлены" else "Clock & search bar updated"
@@ -1184,6 +1482,7 @@ internal class AiToolExecutor(
             if (args.has("fast_scroller")) n = n.copy(fastScroller = args.getBoolean("fast_scroller"))
             if (args.has("auto_keyboard")) n = n.copy(autoKeyboard = args.getBoolean("auto_keyboard"))
             if (args.has("auto_launch_single")) n = n.copy(autoLaunchSingle = args.getBoolean("auto_launch_single"))
+            if (args.has("show_work_tabs")) n = n.copy(showWorkTabs = args.getBoolean("show_work_tabs"))
             n
         }
         val title = if (isRu) "Меню приложений обновлено" else "App drawer updated"
@@ -1205,7 +1504,7 @@ internal class AiToolExecutor(
             }
             if (!applied) return fail(id, "change_wallpaper", if (isRu) "Не удалось применить обои" else "Failed to apply wallpaper")
             vm.updateSettings { it.copy(customWallpaper = true) }
-            val label = context.getString(preset.titleRes)
+            val label = context.uiString(preset.titleRes)
             val title = if (isRu) "Обои: $label" else "Wallpaper: $label"
             return ok(id, "change_wallpaper", title, JSONObject().put("ok", true).put("wallpaper", label), snapshotId = snap.id)
         }
@@ -1608,9 +1907,27 @@ internal class AiToolExecutor(
 
     private fun toolOpenAndroidSettings(id: String, args: JSONObject): ToolExecutionResult {
         val section = args.optString("section").trim().lowercase()
-        if (section == "launcher") {
-            actions.openSettings()
-            return ok(id, "open_android_settings", if (isRu) "Открыты настройки лаунчера" else "Opened launcher settings", JSONObject().put("ok", true), closeAfter = true)
+        val launcherPage = when (section) {
+            "launcher" -> SettingsPage.HOME
+            "launcher_themes" -> SettingsPage.THEMES
+            "launcher_icons" -> SettingsPage.ICONS
+            "launcher_fonts" -> SettingsPage.FONTS
+            "launcher_motion" -> SettingsPage.MOTION
+            "launcher_home" -> SettingsPage.HOME_SCREEN
+            "launcher_drawer" -> SettingsPage.DRAWER
+            "launcher_lockscreen" -> SettingsPage.LOCK_SCREEN
+            "launcher_gestures" -> SettingsPage.GESTURES
+            "launcher_power_saver" -> SettingsPage.POWER_SAVER
+            "launcher_tablet" -> SettingsPage.TABLET
+            "launcher_plugins" -> SettingsPage.PLUGINS
+            "launcher_kumo" -> SettingsPage.AI_ASSISTANT
+            "launcher_support" -> SettingsPage.SUPPORT
+            "launcher_backup" -> SettingsPage.BACKUP
+            else -> null
+        }
+        if (launcherPage != null) {
+            if (launcherPage == SettingsPage.HOME) actions.openSettings() else actions.openSettingsPage(launcherPage)
+            return ok(id, "open_android_settings", if (isRu) "Открыты настройки лаунчера" else "Opened launcher settings", JSONObject().put("ok", true).put("section", section), closeAfter = true)
         }
         val intentAction = when (section) {
             "wifi" -> SysSettings.ACTION_WIFI_SETTINGS
@@ -1715,6 +2032,10 @@ internal class AiToolExecutor(
             "open_drawer" -> host.openDrawer()
             "open_widget_picker" -> host.openWidgetPicker()
             "open_wallpaper_sheet" -> host.openWallpaperSheet()
+            "enter_free_layout" -> {
+                if (vm.settings.value.lockLayout) return fail(id, "system_action", layoutLockedText())
+                host.enterFreeLayout()
+            }
             else -> return fail(id, "system_action", if (isRu) "Неизвестное действие: $action" else "Unknown action: $action")
         }
         val title = when (action) {
@@ -1724,6 +2045,7 @@ internal class AiToolExecutor(
             "open_drawer" -> if (isRu) "Меню приложений" else "App drawer opened"
             "open_widget_picker" -> if (isRu) "Выбор виджетов" else "Widget picker opened"
             "open_wallpaper_sheet" -> if (isRu) "Выбор обоев" else "Wallpaper studio opened"
+            "enter_free_layout" -> if (isRu) "Режим редактирования" else "Free edit mode"
             else -> action
         }
         return ok(id, "system_action", title, JSONObject().put("ok", true), closeAfter = true)

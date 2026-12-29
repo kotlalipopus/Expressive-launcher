@@ -1,6 +1,9 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
 
+
 package com.example.expressivelauncher.ui.home
+
+import com.example.expressivelauncher.data.uiString
 
 import android.app.AlarmManager
 import android.content.Context
@@ -9,12 +12,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapShader
 import android.graphics.BlurMaskFilter
 import android.graphics.CornerPathEffect
-import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.hardware.camera2.CameraCharacteristics
@@ -76,9 +77,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.heightIn
@@ -86,12 +89,14 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -101,6 +106,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.AddCircle
 import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.BatteryFull
@@ -164,12 +170,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.StrokeCap
@@ -194,12 +197,14 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -213,9 +218,11 @@ import com.example.expressivelauncher.R
 import com.example.expressivelauncher.data.LockClockFace
 import com.example.expressivelauncher.data.LockCollectionEntry
 import com.example.expressivelauncher.data.LockCollectionsStore
+import com.example.expressivelauncher.data.LockAppWidget
 import com.example.expressivelauncher.data.LockNotificationItem
 import com.example.expressivelauncher.data.LockNotifications
 import com.example.expressivelauncher.data.LockScreenOptions
+import com.example.expressivelauncher.data.forLockScreenPresentation
 import com.example.expressivelauncher.data.LockShortcut
 import com.example.expressivelauncher.data.LockUnlockStyle
 import com.example.expressivelauncher.ui.LocalFx
@@ -230,8 +237,11 @@ import com.example.expressivelauncher.ui.components.LauncherToast
 import com.example.expressivelauncher.ui.components.LiquidSurface
 import com.example.expressivelauncher.ui.components.LocalBackdrop
 import com.example.expressivelauncher.ui.components.LocalWallLiquid
+import com.example.expressivelauncher.ui.components.LockVideoBackdrop
+import com.example.expressivelauncher.ui.components.LockVideoWallpaper
 import com.example.expressivelauncher.ui.components.LockWallpaper
-import com.example.expressivelauncher.ui.components.Specular
+import com.example.expressivelauncher.ui.components.LocalLockGlassWall
+import com.example.expressivelauncher.ui.components.LockGlassWall
 import com.example.expressivelauncher.ui.components.cornerGlints
 import com.example.expressivelauncher.ui.components.liquidPress
 import com.example.expressivelauncher.ui.theme.LocalThemeSpec
@@ -248,10 +258,12 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.absoluteValue
 import kotlin.math.roundToInt
 
 private enum class LockStage { VIEW, COLLECTIONS, CUSTOMIZE }
 private enum class EditingShortcutSlot { LEFT, RIGHT }
+private enum class LockHoldAction { COLLECTIONS, EDIT }
 
 private val notifAppCache = LruCache<String, Pair<String, ImageBitmap?>>(64)
 
@@ -279,6 +291,11 @@ private class PreparedLockWallpaper(source: Bitmap, val blur: Float, val sample:
 
 private var lastLockWallpaper: PreparedLockWallpaper? = null
 
+internal fun releaseLockScreenCaches() {
+    lastLockWallpaper = null
+    notifAppCache.evictAll()
+}
+
 @Composable
 private fun rememberLockSample(image: ImageBitmap?, strength: Float): LockWallSample? {
     val bitmap = image?.asAndroidBitmap() ?: return null
@@ -297,6 +314,31 @@ private fun rememberLockSample(image: ImageBitmap?, strength: Float): LockWallSa
     }
 }
 
+// Use the clear-icon blur radius once per wallpaper, never once per notification or frame.
+@Composable
+private fun rememberLockLensPhoto(image: ImageBitmap?, strength: Float, enabled: Boolean): ImageBitmap? {
+    if (!enabled || image == null) return image
+    val size = LocalWindowInfo.current.containerSize
+    val radius = (strength * 1.5f).roundToInt().coerceIn(0, 4)
+    if (size.width <= 0 || size.height <= 0) return image
+    return androidx.compose.runtime.key(image, size, radius) {
+        val photo by produceState(image) {
+            value = withContext(Dispatchers.Default) {
+                val src = image.asAndroidBitmap()
+                val scale = maxOf(size.width.toFloat() / src.width, size.height.toFloat() / src.height) / 2f
+                val factor = minOf(scale, 2048f / maxOf(src.width, src.height))
+                val raw = Bitmap.createScaledBitmap(src, (src.width * factor).roundToInt().coerceAtLeast(1),
+                    (src.height * factor).roundToInt().coerceAtLeast(1), true)
+                val copy = if (raw !== src && raw.config == Bitmap.Config.ARGB_8888 && raw.isMutable) raw
+                    else raw.copy(Bitmap.Config.ARGB_8888, true)
+                if (radius > 0) BoxBlur.blur(copy, radius)
+                copy.asImageBitmap()
+            }
+        }
+        photo
+    }
+}
+
 private val LocalLockBlurredWall = androidx.compose.runtime.compositionLocalOf<Bitmap?> { null }
 
 /** Быстрое 3-проходное box-размытие (близкое к гауссову) для кремового M3 Expressive блюра на экране блокировки. */
@@ -307,7 +349,7 @@ private fun blurLockBitmap(src: Bitmap, strength: Float): Bitmap {
     val h = (src.height * scale).roundToInt().coerceAtLeast(32)
     val raw = Bitmap.createScaledBitmap(src, w, h, true)
     val bmp = if (raw !== src && raw.config == Bitmap.Config.ARGB_8888 && raw.isMutable) raw
-    else raw.copy(Bitmap.Config.ARGB_8888, true)
+    else raw.copy(Bitmap.Config.ARGB_8888, true).also { if (raw !== src) raw.recycle() }
     val r = (10f * strength).roundToInt().coerceIn(2, 26)
     BoxBlur.blur(bmp, r)
     return bmp
@@ -423,67 +465,6 @@ private fun setCropWallMatrix(matrix: Matrix, srcW: Int, srcH: Int, dstW: Int, d
 }
 
 /**
- * Быстрый однопроходный GPU AGSL-шейдер настоящего Liquid Glass для карточек уведомлений (120 FPS!):
- * - Позиция карточки передаётся через лёгкий uniform `cardOrigin` (ноль перевязок `setInputShader` на кадр!);
- * - Мощное линзовое увеличение центра (`zoom = 0.88`), выраженное преломление у кромки (`bendPx = 22dp`)
- *   и радужная дисперсия R/G/B (`chroma = 0.42`) — выглядит в точности как Liquid Glass дока!
- */
-private const val NOTIF_LIQUID_AGSL = """
-uniform shader wall;
-uniform float2 size;
-uniform float2 cardOrigin;
-uniform float radius;
-uniform float band;
-uniform float bendPx;
-uniform float dp;
-uniform float4 tint;
-uniform float useWall;
-
-half4 main(float2 fc) {
-    float2 hb = size * 0.5;
-    float2 p = fc - hb;
-    float r = min(radius, min(hb.x, hb.y));
-    float2 q = abs(p) - hb + r;
-    float2 qm = max(q, 0.0);
-    float d = min(max(q.x, q.y), 0.0) + length(qm) - r;
-    if (d > 0.5) return half4(0.0);
-
-    float2 sg = float2(p.x >= 0.0 ? 1.0 : -1.0, p.y >= 0.0 ? 1.0 : -1.0);
-    float2 n;
-    if (qm.x + qm.y > 0.0) n = normalize(qm) * sg;
-    else n = q.x > q.y ? float2(sg.x, 0.0) : float2(0.0, sg.y);
-
-    float t = clamp(1.0 + d / band, 0.0, 1.0);
-    float bendAmt = 1.0 - sqrt(max(1.0 - t * t, 0.0));
-    float facing = dot(n, float2(-0.7071, -0.7071));
-
-    half3 rgb;
-    if (useWall > 0.5) {
-        // Мягкое преломление обоев через края карточки.
-        float2 base = cardOrigin + fc;
-        float2 off = n * (bendAmt * bendPx);
-        half3 center = wall.eval(base + off).rgb;
-        half3 sideA = wall.eval(base + off + float2(2.0 * dp, 0.0)).rgb;
-        half3 sideB = wall.eval(base + off - float2(2.0 * dp, 0.0)).rgb;
-        rgb = mix(center * 0.50 + (sideA + sideB) * 0.25, half3(tint.rgb), half(tint.a));
-    } else {
-        rgb = half3(tint.rgb);
-    }
-
-    float rim = clamp(1.0 + d / (1.6 * dp), 0.0, 1.0);
-    float corner = pow(max(facing, 0.0), 4.5) + 0.68 * pow(max(-facing, 0.0), 4.5);
-    float topSheen = clamp(0.5 - p.y / max(size.y, 1.0), 0.0, 1.0);
-    float glow = rim * (0.09 + 0.43 * corner) + bendAmt * 0.13 * pow(max(facing, 0.0), 2.5) +
-        bendAmt * 0.04 * pow(max(-facing, 0.0), 2.5) + 0.02 * topSheen * topSheen;
-
-    rgb = clamp(rgb + half3(glow), 0.0, 1.0);
-    float aa = clamp(0.5 - d, 0.0, 1.0);
-    float outA = useWall > 0.5 ? aa : clamp(tint.a + glow, 0.0, 1.0) * aa;
-    return half4(rgb * half(outA), half(outA));
-}
-"""
-
-/**
  * Определяет 24-часовой формат с учётом системной настройки TIME_12_24 и системной локали
  * (чтобы при переключении языка лаунчера на английский часы не сбрасывались в 12ч, пока статус-бар в 24ч).
  */
@@ -547,22 +528,39 @@ private fun computeCompressedClockHeightDp(
     options: LockScreenOptions,
     compact: Boolean,
     fullHeightDp: Float,
+    glass: Boolean,
 ): Float {
     val target = when {
         compact -> 68f
         options.face == LockClockFace.STACKED -> 114f
         options.face.usesPixelGlyphs -> 112f
-        options.face == LockClockFace.LIQUID -> 104f
+        options.face == LockClockFace.LIQUID -> if (glass) 86f else 104f
         else -> 102f
     }
     return minOf(fullHeightDp, target)
+}
+
+// Digits use the original icon highlight even when the controls have a softer rim.
+private val LocalClockHighlight = androidx.compose.runtime.compositionLocalOf<Float?> { null }
+
+// Keep the lock screen's edge response local. The user's setting and desktop stay untouched.
+@Composable
+private fun lockPanelSettings(): com.example.expressivelauncher.data.Settings {
+    val settings = LocalSettings.current
+    if (!LocalThemeSpec.current.glass) return settings
+    return remember(settings) {
+        settings.copy(glassHighlightStrength = settings.glassHighlightStrength * 0.5f)
+    }
 }
 
 @Composable
 internal fun LauncherLockScreen(
     options: LockScreenOptions,
     modifier: Modifier = Modifier,
+    deviceSecure: Boolean,
+    isPreview: Boolean = false,
     onUnlock: (() -> Unit)? = null,
+    onOpenWidget: ((android.appwidget.AppWidgetProviderInfo) -> Unit)? = null,
     authenticating: Boolean = false,
     onUpdateOptions: (((LockScreenOptions) -> LockScreenOptions) -> Unit)? = null,
     onEditingChange: (Boolean) -> Unit = {},
@@ -624,6 +622,14 @@ internal fun LauncherLockScreen(
         value = withContext(Dispatchers.Default) { fallbackPreset.render(540, 1200).asImageBitmap() }
     }.value
 
+    val videoRevision = LockVideoWallpaper.revision
+    val lockVideo = remember(context, videoRevision) { LockVideoWallpaper.selected(context) }
+    val videoPoster = androidx.compose.runtime.key(lockVideo, videoRevision) {
+        produceState<ImageBitmap?>(null) {
+            lockVideo?.let { value = LockVideoWallpaper.poster(it, videoRevision) }
+        }.value
+    }
+
     var lightTop by remember { mutableStateOf(false) }
     var lightBottom by remember { mutableStateOf(false) }
     val lightSurface = colors.surface.luminance() >= 0.5f
@@ -632,8 +638,8 @@ internal fun LauncherLockScreen(
         val window = context.findActivity()?.window ?: return@LaunchedEffect
         val collectionsOpen = stage == LockStage.COLLECTIONS
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
-            isAppearanceLightStatusBars = if (collectionsOpen) lightSurface else lightTop
-            isAppearanceLightNavigationBars = if (collectionsOpen) lightSurface else lightBottom
+            isAppearanceLightStatusBars = if (collectionsOpen) (!theme.glass && lightSurface) else lightTop
+            isAppearanceLightNavigationBars = if (collectionsOpen) (!theme.glass && lightSurface) else lightBottom
         }
     }
     val motion = MaterialTheme.motionScheme
@@ -658,11 +664,15 @@ internal fun LauncherLockScreen(
                     lightTop = top
                     lightBottom = bottom
                 },
-                options = options,
-                wallImage = activeWall,
+                // Only the live view is adapted; collections, drafts and saved settings retain the chosen style.
+                options = options.forLockScreenPresentation(deviceSecure, isPreview),
+                wallImage = videoPoster ?: activeWall,
+                lockVideo = if (stage == LockStage.VIEW && !authenticating && videoPoster != null) lockVideo else null,
+                videoRevision = videoRevision,
                 notifications = notifications,
                 accent = colors.primary,
                 onUnlock = onUnlock,
+                onOpenWidget = if (isPreview) null else onOpenWidget,
                 authenticating = authenticating,
                 onLongPress = if (onUnlock != null && onUpdateOptions != null) {
                     {
@@ -687,6 +697,7 @@ internal fun LauncherLockScreen(
                 collections = collections,
                 activeId = activeCollectionId,
                 fallbackWall = activeWall,
+                activeVideoPoster = videoPoster,
                 accent = colors.primary,
                 onSelect = { entry ->
                     activeCollectionId = entry.id
@@ -765,7 +776,7 @@ internal fun LauncherLockScreen(
                 onCancel = { stage = editorBackStage },
                 onDone = { updated, chosenPreset, pickedUri ->
                     onUpdateOptions?.invoke { cur -> updated.copy(enabled = cur.enabled) }
-                    val appliedMsg = context.getString(R.string.wallpaper_applied)
+                    val appliedMsg = context.uiString(R.string.wallpaper_applied)
                     scope.launch {
                         // Защищаем существующие фото-коллекции ДО записи нового LockWallpaper
                         val existingSrc = LockWallpaper.file(context).takeIf { it.exists() && it.length() > 0L }
@@ -858,13 +869,16 @@ internal fun LauncherLockScreen(
  */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
-private fun LockScreenViewStage(
+internal fun LockScreenViewStage(
     onWallLight: (Boolean, Boolean) -> Unit,
     options: LockScreenOptions,
     wallImage: ImageBitmap?,
+    lockVideo: java.io.File?,
+    videoRevision: Int,
     notifications: List<LockNotificationItem>,
     accent: Color,
     onUnlock: (() -> Unit)?,
+    onOpenWidget: ((android.appwidget.AppWidgetProviderInfo) -> Unit)? = null,
     authenticating: Boolean,
     onLongPress: (() -> Unit)?,
     onEditClock: (() -> Unit)?,
@@ -876,9 +890,12 @@ private fun LockScreenViewStage(
     val motion = MaterialTheme.motionScheme
     val scope = rememberCoroutineScope()
     val unlock by rememberUpdatedState(onUnlock)
+    val settings = LocalSettings.current
+    val fx = LocalFx.current
+    // A playing video needs the live layer. Photos use the same optics as large home folders.
     val lockLiquid = rememberLiquidState()
     val wallpaperLayout = remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val canLib = theme.glass && Build.VERSION.SDK_INT >= 33 && wallImage != null
+    val canLib = theme.glass && !fx.lite && Build.VERSION.SDK_INT >= 33 && wallImage != null
 
     val (now, is24) = rememberTime(0)
     val sys24 = is24 || isSystem24Hour(context)
@@ -892,11 +909,9 @@ private fun LockScreenViewStage(
     val hasAnyWidget = widgetEntries.isNotEmpty()
 
     // Чёткая и кремово-размытая копии обоев (сила размытия берётся из настроек «Сила размытия»).
-    val settings = LocalSettings.current
-    val fx = LocalFx.current
     val blurKey = if (theme.accentChrome && !fx.lite) (settings.blurStrength * 4f).roundToInt().coerceAtLeast(3) else 0
     val wallSample = rememberLockSample(wallImage, blurKey / 4f)
-    val sharpWall = wallSample?.sharp ?: wallImage?.asAndroidBitmap()
+    val lensPhoto = rememberLockLensPhoto(wallImage, settings.blurStrength, canLib)
     val blurredWall = wallSample?.blurred
     val blurredWallImg = wallSample?.blurredImage
     val lightNotifWall = wallSample?.isLight ?: LockWallpaper.light
@@ -917,6 +932,7 @@ private fun LockScreenViewStage(
     var notifDragProgress by remember { mutableStateOf<Float?>(null) }
     var notifHidden by remember { mutableStateOf(false) }
     var actionNotif by remember { mutableStateOf<LockNotificationItem?>(null) }
+    val headerScroll = remember { LockHeaderScroll() }
     val expandAnim = remember { Animatable(0f) }
     val expandProgress = { (notifDragProgress ?: expandAnim.value).coerceIn(0f, 1f) }
     val showWidgets by remember { derivedStateOf { expandProgress() < LOCK_WIDGET_HIDE_PROGRESS } }
@@ -957,6 +973,7 @@ private fun LockScreenViewStage(
             notifDragProgress = null
         }
         val target = if (notifExpanded && notifications.isNotEmpty() && !notifHidden) 1f else 0f
+        if (target == 0f) headerScroll.reset()
         expandAnim.animateTo(
             targetValue = target,
             animationSpec = if (theme.glass) {
@@ -967,26 +984,101 @@ private fun LockScreenViewStage(
         )
     }
 
+    var holdAction by remember { mutableStateOf<LockHoldAction?>(null) }
+    var holdTriggeredAt by remember { mutableStateOf(0L) }
+    var holdingForAction by remember { mutableStateOf(false) }
+    var clockHoldActive by remember { mutableStateOf(false) }
+    LaunchedEffect(holdAction) {
+        if (holdAction != null) {
+            delay(6_000L)
+            holdAction = null
+        }
+    }
+    LaunchedEffect(authenticating) {
+        if (authenticating) {
+            holdAction = null
+            holdingForAction = false
+            clockHoldActive = false
+        }
+    }
+    val holdScale by animateFloatAsState(
+        targetValue = if (holdingForAction) 0.982f else 1f,
+        animationSpec = tween(220),
+        label = "lockHoldScale",
+    )
+
+    val accessibleSwipeUnlock = onUnlock != null && !authenticating && options.unlockStyle == LockUnlockStyle.SWIPE_ONLY
+    val unlockActionLabel = stringResource(R.string.lock_unlock)
     BoxWithConstraints(
         Modifier
             .fillMaxSize()
             .background(Color(0xFF141620))
             .then(
-                if (onLongPress != null) Modifier.combinedClickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {
-                        if (notifExpanded) {
-                            notifExpanded = false
+                if (accessibleSwipeUnlock) Modifier.semantics {
+                    // No visible button in swipe-only mode; TalkBack still has the same unlock action.
+                    customActions = listOf(CustomAccessibilityAction(unlockActionLabel) {
+                        haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                        unlock?.invoke()
+                        true
+                    })
+                } else Modifier
+            )
+            .then(
+                if (onLongPress != null) Modifier.pointerInput(onLongPress, authenticating) {
+                    val slop = viewConfiguration.touchSlop
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (authenticating || clockHoldActive) return@awaitEachGesture
+                        var moved = false
+                        var triggered = false
+                        val holdJob = scope.launch {
+                            delay(350L)
+                            if (clockHoldActive) return@launch
+                            holdingForAction = true
+                            delay(1150L)
+                            if (clockHoldActive) {
+                                holdingForAction = false
+                                return@launch
+                            }
+                            triggered = true
+                            holdingForAction = false
+                            holdTriggeredAt = android.os.SystemClock.uptimeMillis()
+                            haptics.play(HapticKind.HEAVY, HapticGroup.TOUCH)
+                            holdAction = LockHoldAction.COLLECTIONS
                         }
-                    },
-                    onLongClick = onLongPress,
-                ) else Modifier
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                if (change == null || !change.pressed) break
+                                if (clockHoldActive || (change.position - down.position).getDistance() > slop || change.isConsumed) {
+                                    moved = true
+                                    holdJob.cancel()
+                                    holdingForAction = false
+                                    break
+                                }
+                            }
+                        } finally {
+                            holdJob.cancel()
+                            holdingForAction = false
+                        }
+                        val justTriggered = android.os.SystemClock.uptimeMillis() - holdTriggeredAt < 450L
+                        if (!moved && !triggered && !clockHoldActive && !justTriggered && !down.isConsumed) {
+                            if (notifExpanded) notifExpanded = false
+                            if (holdAction != null) holdAction = null
+                        }
+                    }
+                } else Modifier
             )
             .then(
                 if (onUnlock != null) Modifier.pointerInput(notifications.isNotEmpty(), notifHidden, options.unlockStyle) {
                     detectVerticalDragGestures(
-                        onDragStart = { lockDragging = true; dragY = 0f },
+                        onDragStart = {
+                            lockDragging = true
+                            dragY = 0f
+                            holdAction = null
+                            holdingForAction = false
+                        },
                         onDragEnd = {
                             lockDragging = false
                             if (dragY < -84.dp.toPx()) {
@@ -1021,11 +1113,12 @@ private fun LockScreenViewStage(
             Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { wallpaperLayout.value = it }
-                .then(if (canLib) Modifier.liquefiable(lockLiquid) else Modifier),
+                .then(if (canLib && lockVideo != null) Modifier.liquefiable(lockLiquid) else Modifier),
         ) {
             if (wallImage != null) {
                 Image(wallImage, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             }
+            lockVideo?.let { LockVideoBackdrop(it, videoRevision, Modifier.fillMaxSize()) }
             if (!theme.glass && blurredWallImg != null && settings.blurBackground && fx.blur && settings.blurStrength > 0f) {
                 // В Material 3 Expressive фон плавно размывается при раскрытии уведомлений
                 Image(
@@ -1052,7 +1145,10 @@ private fun LockScreenViewStage(
         }
 
         CompositionLocalProvider(
-            LocalWallLiquid provides (if (canLib) lockLiquid else LocalWallLiquid.current),
+            LocalClockHighlight provides (LocalClockHighlight.current ?: LocalSettings.current.glassHighlightStrength),
+            LocalSettings provides lockPanelSettings(),
+            LocalWallLiquid provides (if (canLib && lockVideo != null) lockLiquid else null),
+            LocalLockGlassWall provides remember(lensPhoto) { LockGlassWall(lensPhoto, wallpaperLayout) },
             LocalBackdrop provides null,
             LocalLockBlurredWall provides blurredWall,
         ) {
@@ -1068,12 +1164,14 @@ private fun LockScreenViewStage(
                     .graphicsLayer {
                         translationY = dragOffset * 0.45f
                         alpha = swipeAlpha
+                        scaleX = holdScale
+                        scaleY = holdScale
                     }
                     .padding(horizontal = if (compact) 14.dp else 18.dp, vertical = if (compact) 10.dp else 14.dp),
             ) {
                 // Здесь системные отступы уже вычтены. Оставляем место под заголовок,
                 // две строки уведомления, края стопки и нижние кнопки при любом масштабе часов.
-                val clockLimit = lockClockRoom(
+                val timeAndWidgets = lockClockRoom(
                     available = maxHeight.value,
                     unlockSpace = unlockSpace,
                     fontScale = LocalDensity.current.fontScale,
@@ -1081,6 +1179,16 @@ private fun LockScreenViewStage(
                     notifications = !notifHidden && notifications.isNotEmpty(),
                     compact = compact,
                 )
+                val holder = if (!compact && options.appWidgets.isNotEmpty()) remember(context) {
+                    (context.applicationContext as com.example.expressivelauncher.LauncherApp).widgets
+                } else null
+                val appWidgets = remember(holder, options.appWidgets) {
+                    if (holder == null) emptyList() else options.appWidgets.filter { holder.info(it.id) != null }
+                }
+                // The time and app widgets share the space above the first notification.
+                // Keep the budget stable during a drag so the time never grows as the widgets leave.
+                val widgetHeight = lockWidgetHeight(appWidgets, timeAndWidgets)
+                val clockLimit = timeAndWidgets - widgetHeight
                 Column(Modifier.fillMaxSize()) {
                     Column(Modifier.weight(1f).fillMaxWidth()) {
                         val expressiveOnWall = remember(accent, topWallLight) {
@@ -1140,6 +1248,7 @@ private fun LockScreenViewStage(
                             // - Крупные скульптурные 2-строчные часы в визуальном центре верхней половины экрана.
                             Column(
                                 Modifier
+                                    .then(headerScroll.modifier())
                                     .padding(top = if (compact) 4.dp else 8.dp)
                                     .fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1178,13 +1287,47 @@ private fun LockScreenViewStage(
                                     modifier = Modifier
                                         .then(
                                             if (onEditClock != null) {
-                                                Modifier.combinedClickable(
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                    indication = null,
-                                                    onLongClickLabel = stringResource(R.string.lock_customize_btn),
-                                                    onLongClick = onEditClock,
-                                                    onClick = { notifExpanded = false },
-                                                )
+                                                Modifier.pointerInput(onEditClock, authenticating) {
+                                                    val slop = viewConfiguration.touchSlop
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                                        if (authenticating) return@awaitEachGesture
+                                                        clockHoldActive = true
+                                                        var moved = false
+                                                        var triggered = false
+                                                        val holdJob = scope.launch {
+                                                            delay(350L)
+                                                            holdingForAction = true
+                                                            delay(1150L)
+                                                            triggered = true
+                                                            holdingForAction = false
+                                                            holdTriggeredAt = android.os.SystemClock.uptimeMillis()
+                                                            haptics.play(HapticKind.HEAVY, HapticGroup.TOUCH)
+                                                            holdAction = LockHoldAction.EDIT
+                                                        }
+                                                        try {
+                                                            while (true) {
+                                                                val event = awaitPointerEvent()
+                                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                                if (change == null || !change.pressed) break
+                                                                if ((change.position - down.position).getDistance() > slop || change.isConsumed) {
+                                                                    moved = true
+                                                                    holdJob.cancel()
+                                                                    holdingForAction = false
+                                                                    break
+                                                                }
+                                                            }
+                                                        } finally {
+                                                            holdJob.cancel()
+                                                            holdingForAction = false
+                                                            clockHoldActive = false
+                                                        }
+                                                        if (!moved && !triggered && !down.isConsumed) {
+                                                            if (notifExpanded) notifExpanded = false
+                                                            if (holdAction != null) holdAction = null
+                                                        }
+                                                    }
+                                                }
                                             } else Modifier
                                         ),
                                 )
@@ -1199,6 +1342,7 @@ private fun LockScreenViewStage(
                         } else {
                             Column(
                                 Modifier
+                                    .then(headerScroll.modifier())
                                     .padding(top = if (compact) 4.dp else 14.dp)
                                     .fillMaxWidth(),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -1233,13 +1377,47 @@ private fun LockScreenViewStage(
                                     modifier = Modifier
                                         .then(
                                             if (onEditClock != null) {
-                                                Modifier.combinedClickable(
-                                                    interactionSource = remember { MutableInteractionSource() },
-                                                    indication = null,
-                                                    onLongClickLabel = stringResource(R.string.lock_customize_btn),
-                                                    onLongClick = onEditClock,
-                                                    onClick = { notifExpanded = false },
-                                                )
+                                                Modifier.pointerInput(onEditClock, authenticating) {
+                                                    val slop = viewConfiguration.touchSlop
+                                                    awaitEachGesture {
+                                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                                        if (authenticating) return@awaitEachGesture
+                                                        clockHoldActive = true
+                                                        var moved = false
+                                                        var triggered = false
+                                                        val holdJob = scope.launch {
+                                                            delay(350L)
+                                                            holdingForAction = true
+                                                            delay(1150L)
+                                                            triggered = true
+                                                            holdingForAction = false
+                                                            holdTriggeredAt = android.os.SystemClock.uptimeMillis()
+                                                            haptics.play(HapticKind.HEAVY, HapticGroup.TOUCH)
+                                                            holdAction = LockHoldAction.EDIT
+                                                        }
+                                                        try {
+                                                            while (true) {
+                                                                val event = awaitPointerEvent()
+                                                                val change = event.changes.firstOrNull { it.id == down.id }
+                                                                if (change == null || !change.pressed) break
+                                                                if ((change.position - down.position).getDistance() > slop || change.isConsumed) {
+                                                                    moved = true
+                                                                    holdJob.cancel()
+                                                                    holdingForAction = false
+                                                                    break
+                                                                }
+                                                            }
+                                                        } finally {
+                                                            holdJob.cancel()
+                                                            holdingForAction = false
+                                                            clockHoldActive = false
+                                                        }
+                                                        if (!moved && !triggered && !down.isConsumed) {
+                                                            if (notifExpanded) notifExpanded = false
+                                                            if (holdAction != null) holdAction = null
+                                                        }
+                                                    }
+                                                }
                                             } else Modifier
                                         ),
                                 )
@@ -1260,8 +1438,25 @@ private fun LockScreenViewStage(
                             }
                         }
 
+                        // Пользовательские виджеты приложений под датой/часами (сворачиваются при раскрытии уведомлений)
+                        if (holder != null && widgetHeight > 0f) {
+                            LockAppWidgetsRow(
+                                widgets = appWidgets,
+                                holder = holder,
+                                onWidgetTap = if (onOpenWidget != null) { info ->
+                                    haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                                    if (info != null) onOpenWidget(info) else unlock?.invoke()
+                                } else null,
+                                modifier = Modifier.fillMaxWidth()
+                                    .collapseLockWidgets(expandProgress)
+                                    .heightIn(max = widgetHeight.dp)
+                                    .padding(top = 10.dp),
+                                progress = expandProgress,
+                            )
+                        }
+
                         // Настраиваемое положение уведомлений: от 0f (сразу после виджетов) до 1f (внизу экрана);
-                        // при раскрытии стопки плавно поднимается к верху, мягкое затухание граней делает сам LockNotificationStack
+                        // при раскрытии стопка поднимается к часам
                         val notifPos = options.notificationsPosition.coerceIn(0f, 1f)
                         Box(
                             Modifier
@@ -1288,7 +1483,7 @@ private fun LockScreenViewStage(
                                             notifications = notifications,
                                             expanded = notifExpanded,
                                             expandProgress = expandProgress,
-                                            sharpWall = sharpWall,
+                                            headerScroll = headerScroll,
                                             lightWall = lightNotifWall,
                                             onExpand = {
                                                 notifDragging = false
@@ -1339,22 +1534,33 @@ private fun LockScreenViewStage(
                         verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 8.dp),
                     ) {
                         if (hasUnlock) {
-                            // Реальное место в вёрстке вместо отрицательного offset: уведомления сверху никогда не залезут на замок/отпечаток!
-                            LockUnlockControl(
-                                style = options.unlockStyle,
-                                showShape = options.unlockShape,
-                                compact = compact,
-                                interactive = onUnlock != null && !authenticating,
-                                sizeScale = options.fingerprintSize,
-                                onUnlock = { unlock?.invoke() },
-                                modifier = Modifier
-                                    .zIndex(3f)
-                                    .graphicsLayer {
+                            Column(
+                                modifier = Modifier.clipToBounds().layout { measurable, constraints ->
+                                    val button = measurable.measure(constraints)
+                                    val visible = 1f - lockSmoothStep(0f, 0.56f, expandProgress())
+                                    layout(button.width, (button.height * visible).roundToInt()) {
+                                        if (visible > 0f) button.placeRelativeWithLayer(0, 0) {
+                                            alpha = visible
+                                            scaleX = 0.78f + 0.22f * visible
+                                            scaleY = scaleX
+                                            transformOrigin = TransformOrigin(0.5f, 0f)
+                                        }
+                                    }
+                                },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                LockUnlockControl(
+                                    style = options.unlockStyle,
+                                    showShape = options.unlockShape,
+                                    compact = compact,
+                                    interactive = onUnlock != null && !authenticating && !notifExpanded && !notifDragging,
+                                    sizeScale = options.fingerprintSize,
+                                    onUnlock = { unlock?.invoke() },
+                                    modifier = Modifier.graphicsLayer {
                                         if (authenticating && options.unlockStyle == LockUnlockStyle.FINGERPRINT) alpha = 0f
                                     },
-                            )
-                            if (fpOffset > 1f) {
-                                Spacer(Modifier.height(fpOffset.dp))
+                                )
+                                if (fpOffset > 1f) Spacer(Modifier.height(fpOffset.dp))
                             }
                         }
 
@@ -1380,13 +1586,41 @@ private fun LockScreenViewStage(
                                 Spacer(Modifier.size(btnSize))
                             }
 
-                            val showBottomHint = !compact && notifHidden && notifications.isNotEmpty()
+                            val showBottomHint = !compact && holdAction == null && notifHidden && notifications.isNotEmpty()
                             Box(
                                 Modifier
                                     .weight(1f)
-                                    .padding(horizontal = 10.dp),
+                                    .padding(horizontal = 6.dp),
                                 contentAlignment = Alignment.Center,
                             ) {
+                                androidx.compose.animation.AnimatedVisibility(
+                                    visible = holdAction != null && !compact,
+                                    enter = if (theme.glass) {
+                                        fadeIn(tween(180)) + scaleIn(spring(0.80f, 380f), initialScale = 0.84f)
+                                    } else {
+                                        fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.84f)
+                                    },
+                                    exit = if (theme.glass) {
+                                        fadeOut(tween(150)) + scaleOut(tween(150), targetScale = 0.88f)
+                                    } else {
+                                        fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.88f)
+                                    },
+                                ) {
+                                    val curAction = holdAction ?: LockHoldAction.COLLECTIONS
+                                    LockHoldActionButton(
+                                        action = curAction,
+                                        onClick = {
+                                            haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                                            val chosen = holdAction
+                                            holdAction = null
+                                            when (chosen) {
+                                                LockHoldAction.COLLECTIONS -> onLongPress?.invoke()
+                                                LockHoldAction.EDIT -> onEditClock?.invoke()
+                                                null -> Unit
+                                            }
+                                        },
+                                    )
+                                }
                                 if (showBottomHint) {
                                     val hintColor = when {
                                         theme.glass -> Color.White.copy(alpha = 0.80f)
@@ -1542,16 +1776,35 @@ private fun LockScreenViewStage(
     }
 }
 
-private const val LOCK_WIDGET_HIDE_PROGRESS = 0.25f
+internal fun lockWidgetHeight(widgets: List<LockAppWidget>, available: Float): Float {
+    if (widgets.isEmpty()) return 0f
+    val height = 10 + widgets.first().heightDp.coerceIn(64, 280)
+    return height.toFloat().coerceAtMost((available - 96f).coerceAtLeast(0f))
+}
 
-private fun Modifier.collapseLockWidgets(progress: () -> Float): Modifier = clipToBounds()
-    .layout { measurable, constraints ->
-        val widgets = measurable.measure(constraints)
-        val fraction = (1f - progress() / LOCK_WIDGET_HIDE_PROGRESS).coerceIn(0f, 1f)
-        val height = constraints.constrainHeight((widgets.height * fraction).roundToInt())
-        layout(widgets.width, height) { widgets.placeRelative(0, 0) }
+private const val LOCK_WIDGET_HIDE_PROGRESS = 0.60f
+private const val LOCK_WIDGET_FADE_END = 0.46f
+
+// Keep the native view measured at its normal size. Release its slot only after
+// the fade has started, without cropping the bottom edge or resizing RemoteViews.
+internal fun Modifier.collapseLockWidgets(progress: () -> Float): Modifier = layout { measurable, constraints ->
+    val widgets = measurable.measure(constraints)
+    val p = progress()
+    val exit = lockSmoothStep(0f, LOCK_WIDGET_HIDE_PROGRESS, p)
+    val opacity = 1f - lockSmoothStep(0.03f, LOCK_WIDGET_FADE_END, p)
+    val remaining = 1f - lockSmoothStep(0.18f, LOCK_WIDGET_HIDE_PROGRESS, p)
+    val height = constraints.constrainHeight((widgets.height * remaining).roundToInt())
+    val rise = minOf(16.dp.toPx(), widgets.height * 0.12f)
+    layout(widgets.width, height) {
+        if (opacity > 0f) widgets.placeRelativeWithLayer(0, 0) {
+            alpha = opacity
+            scaleX = 1f - 0.16f * exit
+            scaleY = scaleX
+            translationY = -rise * exit
+            transformOrigin = TransformOrigin(0.5f, 0f)
+        }
     }
-    .graphicsLayer { alpha = (1f - progress() / LOCK_WIDGET_HIDE_PROGRESS).coerceIn(0f, 1f) }
+}
 
 @Composable
 private fun lockWidgetEntries(now: Date, sys24: Boolean, options: LockScreenOptions): List<Pair<ImageVector, String>> {
@@ -1725,16 +1978,92 @@ private fun executeLockShortcut(
     }
 }
 
+@Composable
+private fun LockHoldActionButton(
+    action: LockHoldAction,
+    onClick: () -> Unit,
+) {
+    val theme = LocalThemeSpec.current
+    val cs = MaterialTheme.colorScheme
+    val motion = MaterialTheme.motionScheme
+    val isEdit = action == LockHoldAction.EDIT
+    val icon = if (isEdit) Icons.Rounded.Palette else Icons.Rounded.Layers
+    val label = stringResource(if (isEdit) R.string.lock_edit_screen else R.string.lock_choose_screen)
+    if (theme.glass) {
+        LiquidSurface(
+            shape = CircleShape,
+            color = Color.White,
+            clearTint = Color(0xFF16161A),
+            tintAlphaOverride = null,
+            frosted = false,
+            shadow = true,
+            blockTouches = false,
+            modifier = Modifier
+                .liquidPress(true)
+                .clip(CircleShape)
+                .clickable(onClick = onClick),
+        ) {
+            Row(
+                Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(icon, null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Text(
+                    label,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelLarge.copy(letterSpacing = (-0.2).sp),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    } else {
+        val pressSource = remember { MutableInteractionSource() }
+        val pressed by pressSource.collectIsPressedAsState()
+        val pressScale by animateFloatAsState(
+            if (pressed && !theme.lite) 0.92f else 1f,
+            motion.fastSpatialSpec(),
+            label = "lockHoldBtnScale",
+        )
+        Box(
+            Modifier
+                .graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+                .m3LockSurface(CircleShape, cs.surfaceContainerHigh)
+                .clickable(interactionSource = pressSource, indication = ripple(), onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(icon, null, tint = cs.onSurface, modifier = Modifier.size(16.dp))
+                Text(
+                    label,
+                    color = cs.onSurface,
+                    style = MaterialTheme.typography.labelLarge.copy(letterSpacing = (-0.2).sp),
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+
 /**
- * Карусель «КОЛЛЕКЦИИ» по зажатию экрана блокировки:
- * - Показывает сохранённые экраны пользователя (изначально 1, по «+» добавляются новые);
- * - Полностью адаптирована под Liquid Glass, Material 3 Expressive и Material You Lite.
+ * Карусель «КОЛЛЕКЦИИ» по кнопке «Выбрать экран» на экране блокировки:
+ * - В Liquid Glass: чистый чёрный фон (#000000), глубокие обсидиановые кнопки и улучшенный предпросмотр экранов.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LockCollectionsStage(
     collections: List<LockCollectionEntry>,
     activeId: String,
     fallbackWall: ImageBitmap?,
+    activeVideoPoster: ImageBitmap? = null,
     accent: Color,
     onSelect: (LockCollectionEntry) -> Unit,
     onCustomize: (LockCollectionEntry) -> Unit,
@@ -1756,9 +2085,15 @@ private fun LockCollectionsStage(
     val dateStr = remember(now) {
         SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEE d MMM"), Locale.getDefault()).format(now)
     }
-    val screenBg = cs.surface
-    val titleColor = cs.onSurface
+    val screenBg = if (theme.glass) Color.Black else cs.surface
+    val titleColor = if (theme.glass) Color.White else cs.onSurface
     val cardCorner = theme.uniformCorner ?: 38.dp
+    val density = LocalDensity.current
+    val windowSize = LocalWindowInfo.current.containerSize
+    val fullW = with(density) { windowSize.width.toDp().value }.coerceAtLeast(320f)
+    val fullH = with(density) { windowSize.height.toDp().value }.coerceAtLeast(640f)
+    val statusTopDp = WindowInsets.safeDrawing.asPaddingValues().calculateTopPadding()
+    val navBotDp = WindowInsets.safeDrawing.asPaddingValues().calculateBottomPadding()
 
     Column(
         Modifier
@@ -1786,13 +2121,25 @@ private fun LockCollectionsStage(
             pageSpacing = 18.dp,
         ) { page ->
             val entry = collections.getOrNull(page) ?: return@HorizontalPager
+            val isActive = entry.id == activeId
             val preset = entry.presetName?.let { n -> BuiltinWallpaper.entries.firstOrNull { it.name == n } }
-            val bmp by produceState<ImageBitmap?>(fallbackWall, entry.id, entry.presetName, entry.photoFile) {
+            val bmp by produceState<ImageBitmap?>(
+                if (isActive && activeVideoPoster != null) activeVideoPoster else fallbackWall,
+                entry.id,
+                entry.presetName,
+                entry.photoFile,
+                isActive,
+                activeVideoPoster,
+            ) {
+                if (isActive && activeVideoPoster != null) {
+                    value = activeVideoPoster
+                    return@produceState
+                }
                 value = withContext(Dispatchers.IO) {
                     val photo = LockCollectionsStore.photoFile(context, entry.photoFile)
                     when {
-                        photo != null -> CustomWallpaper.decode(photo, androidx.compose.ui.unit.IntSize(540, 1200))?.asImageBitmap()
-                        preset != null -> preset.render(540, 1200).asImageBitmap()
+                        photo != null -> CustomWallpaper.decode(photo, androidx.compose.ui.unit.IntSize(720, 1600))?.asImageBitmap()
+                        preset != null -> preset.render(720, 1600).asImageBitmap()
                         else -> fallbackWall
                     }
                 }
@@ -1803,19 +2150,32 @@ private fun LockCollectionsStage(
                     prepareSharpLockWall(image.asAndroidBitmap(), 0f)?.topIsLight == true
                 }
             }
+            val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue.coerceIn(0f, 1f)
+            val cardScale = 1f - pageOffset * 0.07f
+            val cardAlpha = 1f - pageOffset * 0.28f
             val cardShape = RoundedCornerShape(cardCorner)
             val wallpaperLayout = remember { mutableStateOf<LayoutCoordinates?>(null) }
-            val isActive = entry.id == activeId
-            Box(
+            val previewWidgets = lockWidgetEntries(now, sys24, entry.options)
+            BoxWithConstraints(
                 Modifier
                     .fillMaxSize()
+                    .graphicsLayer {
+                        scaleX = cardScale
+                        scaleY = cardScale
+                        alpha = cardAlpha
+                    }
                     .onGloballyPositioned { wallpaperLayout.value = it }
                     .clip(cardShape)
-                    .background(if (theme.glass) Color(0xFF1C1C1E) else cs.surfaceContainerHigh)
+                    .background(if (theme.glass) Color(0xFF09090B) else cs.surfaceContainerHigh)
                     .then(
                         when {
-                            theme.glass -> Modifier.cornerGlints(cardShape, if (isActive) 1.0f else 0.65f)
-                            isActive -> Modifier.border(3.dp, cs.primary, cardShape)
+                            theme.glass && isActive -> Modifier
+                                .border(1.25.dp, Color.White.copy(alpha = 0.34f), cardShape)
+                                .cornerGlints(cardShape, 1.0f)
+                            theme.glass -> Modifier
+                                .border(1.dp, Color.White.copy(alpha = 0.14f), cardShape)
+                                .cornerGlints(cardShape, 0.55f)
+                            isActive -> Modifier.border(2.5.dp, cs.primary, cardShape)
                             else -> Modifier.border(1.dp, cs.outlineVariant.copy(alpha = 0.6f), cardShape)
                         }
                     )
@@ -1824,39 +2184,196 @@ private fun LockCollectionsStage(
                         onSelect(entry)
                     },
             ) {
+                val cardW = maxWidth.value
+                val cardH = maxHeight.value
                 bmp?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
-                Column(
+                Box(
                     Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = 24.dp, start = 14.dp, end = 14.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    if (entry.options.date) {
-                        Text(
-                            dateStr.replaceFirstChar { it.uppercase() },
-                            color = if (lightPhoto) Color(0xFF171417) else Color.White,
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                shadow = Shadow(Color.Black.copy(alpha = 0.45f), Offset(0f, 1.5f), 5f),
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.Black.copy(alpha = if (lightPhoto) 0.02f else 0.14f),
+                                0.28f to Color.Transparent,
+                                0.74f to Color.Transparent,
+                                1f to Color.Black.copy(alpha = if (theme.glass) 0.34f else 0.22f),
                             ),
-                        )
-                        Spacer(Modifier.height(4.dp))
+                        ),
+                )
+                val previewScale = minOf(cardW / fullW, cardH / fullH).coerceIn(0.35f, 1f)
+                val clockWidthDp = (fullW - 36f).coerceAtLeast(0f)
+                val hasUnlock = entry.options.unlockStyle.hasButton
+                val fpOffset = if (!hasUnlock) 0f else entry.options.fingerprintOffsetY.coerceIn(0f, minOf(160f, fullH * 0.18f))
+                val unlockSpace = if (!hasUnlock) 0f else 72f * entry.options.fingerprintSize.coerceIn(0.6f, 1.6f) + fpOffset
+                val clockLimit = lockClockRoom(
+                    available = (fullH - statusTopDp.value - navBotDp.value - 28f).coerceAtLeast(320f),
+                    unlockSpace = unlockSpace,
+                    fontScale = density.fontScale,
+                    widgets = previewWidgets.size,
+                    notifications = false,
+                    compact = false,
+                )
+                val dateText = dateStr.replaceFirstChar { it.uppercase() }
+                val expressiveOnWall = remember(accent, lightPhoto) {
+                    val seed = Hct.fromInt(accent.toArgb())
+                    val c = seed.chroma.coerceAtMost(24.0)
+                    Color(Hct.from(seed.hue, if (lightPhoto) c * 0.55 else c * 0.22, if (lightPhoto) 16.0 else 95.0).toInt())
+                }
+                val headerInk = if (theme.glass && !lightPhoto) Color.White.copy(alpha = 0.96f) else expressiveOnWall
+                val headerShadow = if (!lightPhoto) {
+                    Shadow(Color.Black.copy(alpha = 0.34f), Offset(0f, 1.5f), 5f)
+                } else null
+                val pixelBlockBelow = !theme.glass && entry.options.face == LockClockFace.BOLD
+                val hasAnyWidget = previewWidgets.isNotEmpty()
+
+                CompositionLocalProvider(
+                    LocalClockHighlight provides (LocalClockHighlight.current ?: LocalSettings.current.glassHighlightStrength),
+                    LocalSettings provides lockPanelSettings(),
+                    LocalLockGlassWall provides remember(bmp) { LockGlassWall(bmp, wallpaperLayout) },
+                    LocalBackdrop provides null,
+                ) {
+                    Box(
+                        Modifier
+                            .fillMaxSize()
+                            .wrapContentSize(align = Alignment.TopCenter, unbounded = true)
+                            .size(fullW.dp, fullH.dp)
+                            .graphicsLayer {
+                                scaleX = previewScale
+                                scaleY = previewScale
+                                transformOrigin = TransformOrigin(0.5f, 0f)
+                            }
+                            .padding(
+                                top = statusTopDp + 14.dp,
+                                bottom = navBotDp + 14.dp,
+                                start = 18.dp,
+                                end = 18.dp,
+                            ),
+                    ) {
+                        @Composable
+                        fun PreviewAtAGlanceRow(centered: Boolean, modifier: Modifier = Modifier) {
+                            val textStyle = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Medium,
+                                shadow = headerShadow,
+                            )
+                            Column(
+                                horizontalAlignment = if (centered) Alignment.CenterHorizontally else Alignment.Start,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = modifier.fillMaxWidth(),
+                            ) {
+                                if (entry.options.date) {
+                                    Text(dateText, color = headerInk, style = textStyle)
+                                }
+                                if (hasAnyWidget) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(
+                                            12.dp,
+                                            if (centered) Alignment.CenterHorizontally else Alignment.Start,
+                                        ),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                                        modifier = Modifier.fillMaxWidth(),
+                                    ) {
+                                        previewWidgets.forEach { (ic, lbl) ->
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            ) {
+                                                Icon(ic, null, tint = headerInk.copy(alpha = 0.90f), modifier = Modifier.size(17.dp))
+                                                Text(lbl, color = headerInk.copy(alpha = 0.94f), style = textStyle)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!theme.glass) {
+                            Column(
+                                Modifier
+                                    .padding(top = 8.dp)
+                                    .fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                if (!pixelBlockBelow && (entry.options.date || hasAnyWidget)) {
+                                    PreviewAtAGlanceRow(
+                                        centered = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp),
+                                    )
+                                }
+                                val topBreathing = when {
+                                    pixelBlockBelow -> 56.dp
+                                    entry.options.face == LockClockFace.SERIF -> 32.dp
+                                    else -> 48.dp
+                                }
+                                Spacer(Modifier.height(topBreathing))
+                                LockClockDisplay(
+                                    time = time,
+                                    options = entry.options,
+                                    compact = false,
+                                    maxWidthDp = clockWidthDp,
+                                    maxHeightDp = fullH,
+                                    heightLimitDp = clockLimit,
+                                    accent = accent,
+                                    wallpaper = bmp,
+                                    wallpaperLayout = wallpaperLayout,
+                                    lightWall = lightPhoto,
+                                )
+                                if (pixelBlockBelow && (entry.options.date || hasAnyWidget)) {
+                                    PreviewAtAGlanceRow(
+                                        centered = true,
+                                        modifier = Modifier.padding(top = 18.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            Column(
+                                Modifier
+                                    .padding(top = 14.dp)
+                                    .fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                val batteryHeader = !entry.options.date && previewWidgets.singleOrNull()?.first == Icons.Rounded.BatteryFull
+                                if (entry.options.date || batteryHeader) {
+                                    Text(
+                                        if (batteryHeader) previewWidgets.first().second else dateText,
+                                        color = headerInk,
+                                        style = MaterialTheme.typography.titleLarge.copy(
+                                            fontSize = 22.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            shadow = headerShadow,
+                                        ),
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                }
+                                LockClockDisplay(
+                                    time = time,
+                                    options = entry.options,
+                                    compact = false,
+                                    maxWidthDp = clockWidthDp,
+                                    maxHeightDp = fullH,
+                                    heightLimitDp = clockLimit,
+                                    accent = accent,
+                                    wallpaper = bmp,
+                                    wallpaperLayout = wallpaperLayout,
+                                    lightWall = lightPhoto,
+                                )
+                                if (hasAnyWidget && !batteryHeader) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(top = 12.dp),
+                                    ) {
+                                        val wInk = if (lightPhoto) Color(0xFF171417) else Color.White
+                                        previewWidgets.forEach { (ic, lbl) -> LockWidgetLine(ic, lbl, compact = false, ink = wInk) }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    LockClockDisplay(
-                        time = time,
-                        options = entry.options,
-                        compact = true,
-                        maxWidthDp = 240f,
-                        maxHeightDp = 420f,
-                        accent = accent,
-                        wallpaper = bmp,
-                        lightWall = lightPhoto,
-                        wallpaperLayout = wallpaperLayout,
-                    )
                 }
 
                 if (collections.size > 1) {
-                    val delBg = if (theme.glass) Color.Black.copy(alpha = 0.45f) else cs.errorContainer
+                    val delBg = if (theme.glass) Color(0xCC09090C) else cs.errorContainer
                     val delFg = if (theme.glass) Color.White else cs.onErrorContainer
                     Box(
                         Modifier
@@ -1865,6 +2382,10 @@ private fun LockCollectionsStage(
                             .size(34.dp)
                             .clip(CircleShape)
                             .background(delBg)
+                            .then(
+                                if (theme.glass) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                else Modifier
+                            )
                             .clickable {
                                 haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                                 onDelete(entry)
@@ -1876,7 +2397,7 @@ private fun LockCollectionsStage(
                 }
 
                 val badgeBg = when {
-                    theme.glass -> Color.White.copy(alpha = 0.20f)
+                    theme.glass -> Color(0xC209090D)
                     isActive -> cs.secondaryContainer
                     else -> cs.surfaceContainerHigh.copy(alpha = 0.94f)
                 }
@@ -1888,19 +2409,32 @@ private fun LockCollectionsStage(
                 val labelText = preset?.let { stringResource(it.titleRes) }
                     ?: if (entry.photoFile != null) stringResource(R.string.wallpaper_studio_photo)
                     else stringResource(entry.options.face.labelRes())
+
                 Row(
                     Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 22.dp)
+                        .padding(horizontal = 16.dp, vertical = 18.dp)
                         .clip(CircleShape)
                         .background(badgeBg)
-                        .then(if (theme.glass) Modifier.cornerGlints(CircleShape, 0.85f) else Modifier)
-                        .padding(horizontal = 16.dp, vertical = 7.dp),
+                        .then(
+                            if (theme.glass) Modifier
+                                .border(0.75.dp, Color.White.copy(alpha = 0.18f), CircleShape)
+                                .cornerGlints(CircleShape, 0.75f)
+                            else Modifier
+                        )
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(if (isActive) Icons.Rounded.Check else Icons.Rounded.Link, null, tint = badgeFg, modifier = Modifier.size(15.dp))
-                    Text(labelText, color = badgeFg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Icon(if (isActive) Icons.Rounded.Check else Icons.Rounded.Link, null, tint = badgeFg, modifier = Modifier.size(14.dp))
+                    Text(
+                        labelText,
+                        color = badgeFg,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
                 }
             }
         }
@@ -1937,17 +2471,19 @@ private fun LockCollectionsStage(
         ) {
             val curEntry = collections.getOrNull(pagerState.currentPage) ?: collections.firstOrNull()
             if (theme.glass) {
-                val customizeShape = CircleShape
-                val plusShape = CircleShape
+                val btnShape = CircleShape
+                val obsidianBg = Color(0xFF0E0E12)
+                val obsidianBorder = Color.White.copy(alpha = 0.16f)
                 Box(
                     Modifier
                         .align(Alignment.Center)
                         .width(196.dp)
                         .height(48.dp)
                         .liquidPress()
-                        .clip(customizeShape)
-                        .background(cs.surfaceContainerHighest)
-                        .cornerGlints(customizeShape, 0.95f)
+                        .clip(btnShape)
+                        .background(obsidianBg)
+                        .border(0.85.dp, obsidianBorder, btnShape)
+                        .cornerGlints(btnShape, 0.90f)
                         .clickable {
                             haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                             curEntry?.let(onCustomize)
@@ -1956,7 +2492,7 @@ private fun LockCollectionsStage(
                 ) {
                     Text(
                         stringResource(R.string.lock_customize_btn),
-                        color = titleColor,
+                        color = Color.White,
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.SemiBold,
                     )
@@ -1967,16 +2503,17 @@ private fun LockCollectionsStage(
                         .align(Alignment.CenterEnd)
                         .size(52.dp)
                         .liquidPress()
-                        .clip(plusShape)
-                        .background(cs.surfaceContainerHighest)
-                        .cornerGlints(plusShape, 0.95f)
+                        .clip(btnShape)
+                        .background(obsidianBg)
+                        .border(0.85.dp, obsidianBorder, btnShape)
+                        .cornerGlints(btnShape, 0.90f)
                         .clickable {
                             haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                             onPlus()
                         },
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.Add, null, tint = titleColor, modifier = Modifier.size(24.dp))
+                    Icon(Icons.Rounded.Add, null, tint = Color.White, modifier = Modifier.size(24.dp))
                 }
             } else {
                 Button(
@@ -2036,7 +2573,95 @@ private fun LockCustomizeStage(
     var pickedUri by remember { mutableStateOf<android.net.Uri?>(null) }
     var editingSlot by remember { mutableStateOf<EditingShortcutSlot?>(null) }
     var editingWidgets by remember { mutableStateOf(false) }
+    var pickingAppWidget by remember { mutableStateOf(false) }
     var showFaceBadge by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val widgetsHolder = remember(context) { (context.applicationContext as com.example.expressivelauncher.LauncherApp).widgets }
+    val sessionAllocatedWidgetIds = remember { mutableListOf<Int>() }
+    data class PendingLockWidget(val id: Int, val info: android.appwidget.AppWidgetProviderInfo, val heightDp: Int)
+    var pendingWidget by remember { mutableStateOf<PendingLockWidget?>(null) }
+    val density = LocalDensity.current.density
+
+    fun cleanupCanceledWidgets() {
+        val keepIds = initial.appWidgets.map { it.id }.toSet()
+        sessionAllocatedWidgetIds.filter { it !in keepIds }.forEach { widgetsHolder.delete(it) }
+        sessionAllocatedWidgetIds.clear()
+    }
+
+    val configureWidgetLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val p = pendingWidget
+        pendingWidget = null
+        if (p != null) {
+            val optional = Build.VERSION.SDK_INT >= 31 &&
+                (p.info.widgetFeatures and android.appwidget.AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL) != 0
+            if (res.resultCode == android.app.Activity.RESULT_OK || (res.resultCode == android.app.Activity.RESULT_CANCELED && optional && res.data != null)) {
+                draft = draft.copy(appWidgets = draft.appWidgets + LockAppWidget(p.id, draft.appWidgets.firstOrNull()?.heightDp ?: p.heightDp))
+            } else {
+                widgetsHolder.delete(p.id)
+                sessionAllocatedWidgetIds.remove(p.id)
+            }
+        }
+    }
+
+    fun finishOrConfigureWidget(p: PendingLockWidget) {
+        val cfg = p.info.configure
+        if (cfg == null) {
+            draft = draft.copy(appWidgets = draft.appWidgets + LockAppWidget(p.id, draft.appWidgets.firstOrNull()?.heightDp ?: p.heightDp))
+            pendingWidget = null
+            return
+        }
+        val intent = Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_CONFIGURE)
+            .setComponent(cfg)
+            .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, p.id)
+        runCatching { configureWidgetLauncher.launch(intent) }.onFailure {
+            draft = draft.copy(appWidgets = draft.appWidgets + LockAppWidget(p.id, draft.appWidgets.firstOrNull()?.heightDp ?: p.heightDp))
+            pendingWidget = null
+        }
+    }
+
+    val bindWidgetLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { res ->
+        val p = pendingWidget ?: return@rememberLauncherForActivityResult
+        if (res.resultCode == android.app.Activity.RESULT_OK) {
+            finishOrConfigureWidget(p)
+        } else {
+            widgetsHolder.delete(p.id)
+            sessionAllocatedWidgetIds.remove(p.id)
+            pendingWidget = null
+        }
+    }
+
+    fun startAddAppWidget(info: android.appwidget.AppWidgetProviderInfo) {
+        if (pendingWidget != null) return
+        val id = runCatching { widgetsHolder.allocateId() }.getOrNull() ?: return
+        sessionAllocatedWidgetIds += id
+        val hDp = (info.minHeight / density).roundToInt().coerceIn(72, 220)
+        val p = PendingLockWidget(id, info, hDp)
+        pendingWidget = p
+        val opts = android.os.Bundle().apply {
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 320)
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 320)
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, hDp)
+            putInt(android.appwidget.AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, hDp)
+        }
+        val bound = runCatching {
+            widgetsHolder.manager.bindAppWidgetIdIfAllowed(id, info.profile, info.provider, opts)
+        }.getOrDefault(false)
+        if (bound) {
+            finishOrConfigureWidget(p)
+        } else {
+            val intent = Intent(android.appwidget.AppWidgetManager.ACTION_APPWIDGET_BIND)
+                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile)
+                .putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_OPTIONS, opts)
+            runCatching { bindWidgetLauncher.launch(intent) }.onFailure {
+                widgetsHolder.delete(id)
+                sessionAllocatedWidgetIds.remove(id)
+                pendingWidget = null
+            }
+        }
+    }
 
     LaunchedEffect(draft.face) {
         if (showFaceBadge) {
@@ -2047,8 +2672,6 @@ private fun LockCustomizeStage(
     var editingClock by remember { mutableStateOf(false) }
     var editingColor by remember { mutableStateOf(false) }
     var editingFingerprint by remember { mutableStateOf(false) }
-
-    val context = LocalContext.current
     val handlePhoto: (android.net.Uri?) -> Unit = { uri ->
         if (uri != null) {
             pickedUri = uri
@@ -2102,15 +2725,15 @@ private fun LockCustomizeStage(
         }
     }
 
-    val editLiquid = rememberLiquidState()
     val theme = LocalThemeSpec.current
     val cs = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val settings = LocalSettings.current
     val wallpaperLayout = remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val canLib = theme.glass && Build.VERSION.SDK_INT >= 33 && previewWall != null
+    val canLib = theme.glass && !LocalFx.current.lite && Build.VERSION.SDK_INT >= 33 && previewWall != null
     val surfaceBlur = if (theme.accentChrome && !LocalFx.current.lite) settings.blurStrength.coerceAtLeast(0.75f) else 0f
     val editWallSample = rememberLockSample(previewWall, surfaceBlur)
+    val lensPhoto = rememberLockLensPhoto(previewWall, settings.blurStrength, canLib)
 
     val (now, is24) = rememberTime(0)
     val editTilt = rememberLockTilt(
@@ -2130,8 +2753,7 @@ private fun LockCustomizeStage(
 
         Box(
             Modifier.fillMaxSize()
-                .onGloballyPositioned { wallpaperLayout.value = it }
-                .then(if (canLib) Modifier.liquefiable(editLiquid) else Modifier),
+                .onGloballyPositioned { wallpaperLayout.value = it },
         ) {
             previewWall?.let { Image(it, null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize()) }
             Box(
@@ -2149,7 +2771,10 @@ private fun LockCustomizeStage(
         }
 
         CompositionLocalProvider(
-            LocalWallLiquid provides (if (canLib) editLiquid else LocalWallLiquid.current),
+            LocalClockHighlight provides (LocalClockHighlight.current ?: LocalSettings.current.glassHighlightStrength),
+            LocalSettings provides lockPanelSettings(),
+            LocalWallLiquid provides null,
+            LocalLockGlassWall provides remember(lensPhoto) { LockGlassWall(lensPhoto, wallpaperLayout) },
             LocalBackdrop provides null,
             LocalLockBlurredWall provides editWallSample?.blurred,
         ) {
@@ -2176,6 +2801,7 @@ private fun LockCustomizeStage(
                     ) {
                         EditorTopPill(stringResource(R.string.cancel)) {
                             haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                            cleanupCanceledWidgets()
                             onCancel()
                         }
                         EditorTopPill(stringResource(R.string.home_edit_done), emphasized = true) {
@@ -2327,6 +2953,15 @@ private fun LockCustomizeStage(
                         }
                     }
 
+                    if (draft.appWidgets.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        LockAppWidgetsRow(
+                            widgets = draft.appWidgets,
+                            holder = widgetsHolder,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                        )
+                    }
+
                     Spacer(Modifier.weight(1f))
 
                     // M3 Expressive Floating Toolbar — все инструменты редактора в одной чистой капсуле без наложений
@@ -2377,7 +3012,7 @@ private fun LockCustomizeStage(
                                 ),
                             ) { Icon(Icons.Rounded.AddCircle, stringResource(R.string.lock_widgets)) }
 
-                            if (draft.unlockStyle.hasButton) FilledTonalIconButton(
+                            FilledTonalIconButton(
                                 onClick = { haptics.play(HapticKind.CLICK, HapticGroup.TOUCH); editingFingerprint = true },
                                 shapes = IconButtonDefaults.shapes(),
                                 colors = IconButtonDefaults.filledTonalIconButtonColors(
@@ -2478,6 +3113,7 @@ private fun LockCustomizeStage(
                     ) {
                         EditorTopPill(stringResource(R.string.cancel)) {
                             haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                            cleanupCanceledWidgets()
                             onCancel()
                         }
                         EditorTopPill(stringResource(R.string.home_edit_done), emphasized = true) {
@@ -2645,6 +3281,15 @@ private fun LockCustomizeStage(
                         }
                     }
 
+                    if (draft.appWidgets.isNotEmpty()) {
+                        Spacer(Modifier.height(10.dp))
+                        LockAppWidgetsRow(
+                            widgets = draft.appWidgets,
+                            holder = widgetsHolder,
+                            modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp),
+                        )
+                    }
+
                     Spacer(Modifier.weight(1f))
 
                     // Единая стеклянная плавающая панель инструментов iOS 26 Liquid Glass (без наложений!)
@@ -2683,7 +3328,7 @@ private fun LockCustomizeStage(
                             GlassToolBtn(Icons.Rounded.Palette, R.string.clock_color, active = draft.useAccent || draft.clockColor != 0) { editingColor = true }
                             GlassToolBtn(Icons.Rounded.Schedule, R.string.lock_clock_face) { editingClock = true }
                             GlassToolBtn(Icons.Rounded.AddCircle, R.string.lock_widgets) { editingWidgets = true }
-                            if (draft.unlockStyle.hasButton) GlassToolBtn(Icons.Rounded.Fingerprint, R.string.lock_fp_size) { editingFingerprint = true }
+                            GlassToolBtn(Icons.Rounded.Fingerprint, R.string.lock_unlock_style) { editingFingerprint = true }
                         }
                     }
 
@@ -2810,9 +3455,27 @@ private fun LockCustomizeStage(
             ) {
                 LockWidgetPickerOverlay(
                     draft = draft,
+                    holder = widgetsHolder,
                     onUpdate = { draft = it },
+                    onAddAppWidget = {
+                        editingWidgets = false
+                        pickingAppWidget = true
+                    },
                     onDismiss = { editingWidgets = false },
                 )
+            }
+
+            if (pickingAppWidget) {
+                Box(Modifier.fillMaxSize().zIndex(8f)) {
+                    WidgetPicker(
+                        holder = widgetsHolder,
+                        onDismiss = { pickingAppWidget = false },
+                        onPick = { info ->
+                            pickingAppWidget = false
+                            startAddAppWidget(info)
+                        },
+                    )
+                }
             }
 
             // ---------- Слой 6: Шторка настройки часов ----------
@@ -2869,7 +3532,6 @@ private fun EditableShortcutSlot(
                         .size(62.dp)
                         .liquidPress()
                         .clip(CircleShape)
-                        .border(1.dp, Color.White.copy(alpha = 0.48f), CircleShape)
                         .clickable {
                             haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                             onEdit()
@@ -2945,15 +3607,16 @@ private fun rememberLockSheetStyle(): LockSheetStyle {
     val theme = LocalThemeSpec.current
     val cs = MaterialTheme.colorScheme
     val dark = com.example.expressivelauncher.ui.theme.isDarkFor(LocalSettings.current)
+    val ga = if (theme.glass) com.example.expressivelauncher.ui.theme.glassAccentColors() else null
     return when {
         theme.glass && dark -> LockSheetStyle(
             ink = Color.White,
             mutedInk = Color.White.copy(alpha = 0.65f),
-            accent = Color(0xFF65A8FF),
-            onAccent = Color(0xFF101218),
+            accent = ga!!.button,
+            onAccent = ga.onButton,
             chipBg = Color.White.copy(alpha = 0.10f),
             closeBg = Color.White.copy(alpha = 0.12f),
-            rowSelectedBg = Color(0xFF65A8FF).copy(alpha = 0.18f),
+            rowSelectedBg = ga.tint.copy(alpha = 0.18f),
             itemShape = RoundedCornerShape(20.dp),
             chipShape = CircleShape,
             isGlass = true,
@@ -2961,11 +3624,11 @@ private fun rememberLockSheetStyle(): LockSheetStyle {
         theme.glass -> LockSheetStyle(
             ink = Color(0xFF1C1C1E),
             mutedInk = Color(0xFF1C1C1E).copy(alpha = 0.65f),
-            accent = Color(0xFF0067D9),
-            onAccent = Color.White,
+            accent = ga!!.button,
+            onAccent = ga.onButton,
             chipBg = Color.Black.copy(alpha = 0.06f),
             closeBg = Color.Black.copy(alpha = 0.08f),
-            rowSelectedBg = Color(0xFF0067D9).copy(alpha = 0.12f),
+            rowSelectedBg = ga.tint.copy(alpha = 0.12f),
             itemShape = RoundedCornerShape(20.dp),
             chipShape = CircleShape,
             isGlass = true,
@@ -3260,58 +3923,131 @@ private fun LockClockCustomizeOverlay(
 /**
  * Шторка настройки отпечатка/кнопки разблокировки (размер и положение по вертикали).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LockFingerprintCustomizeOverlay(
     draft: LockScreenOptions,
     onUpdate: (LockScreenOptions) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val haptics = LocalHaptics.current
     LockEditorSheetShell(title = stringResource(R.string.lock_unlock_style), onDismiss = onDismiss) { style ->
         val sliderColors = androidx.compose.material3.SliderDefaults.colors(
             thumbColor = style.accent,
             activeTrackColor = style.accent,
             inactiveTrackColor = style.chipBg,
         )
+        val unlockStyles = listOf(
+            LockUnlockStyle.FINGERPRINT to R.string.lock_style_fingerprint,
+            LockUnlockStyle.LOCK to R.string.lock_style_lock,
+            LockUnlockStyle.PILL to R.string.lock_style_pill,
+            LockUnlockStyle.SWIPE_ONLY to R.string.lock_style_swipe_only,
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            unlockStyles.forEach { (option, labelRes) ->
+                val active = draft.unlockStyle == option
+                if (style.isGlass) {
+                    Box(
+                        Modifier
+                            .liquidPress(subtle = true)
+                            .clip(style.chipShape)
+                            .background(if (active) style.accent else style.chipBg)
+                            .clickable {
+                                haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                                onUpdate(draft.copy(unlockStyle = option))
+                            }
+                            .padding(horizontal = 12.dp, vertical = 7.dp),
+                    ) {
+                        Text(
+                            stringResource(labelRes),
+                            color = if (active) style.onAccent else style.ink,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                    }
+                } else {
+                    FilterChip(
+                        selected = active,
+                        onClick = {
+                            haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                            onUpdate(draft.copy(unlockStyle = option))
+                        },
+                        label = { Text(stringResource(labelRes)) },
+                        leadingIcon = if (active) {
+                            { Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) }
+                        } else null,
+                    )
+                }
+            }
+        }
         Row(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(
-                stringResource(R.string.lock_unlock_shape),
-                color = style.ink,
-                style = MaterialTheme.typography.bodyLarge,
-                fontWeight = FontWeight.Medium,
-                modifier = Modifier.weight(1f),
-            )
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    stringResource(R.string.lock_auto_auth_on_wake),
+                    color = style.ink,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                )
+                Text(
+                    stringResource(R.string.lock_auto_auth_on_wake_hint),
+                    color = style.mutedInk,
+                    style = MaterialTheme.typography.bodySmall,
+                )
+            }
             androidx.compose.material3.Switch(
-                checked = draft.unlockShape,
-                onCheckedChange = { onUpdate(draft.copy(unlockShape = it)) },
+                checked = draft.autoAuthOnWake,
+                onCheckedChange = { onUpdate(draft.copy(autoAuthOnWake = it)) },
             )
         }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.lock_fp_size), color = style.ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                Text(stringResource(R.string.lock_percent, (draft.fingerprintSize * 100f).roundToInt()), color = style.mutedInk, style = MaterialTheme.typography.labelMedium)
+        if (draft.unlockStyle.hasButton) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    stringResource(R.string.lock_unlock_shape),
+                    color = style.ink,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.Medium,
+                    modifier = Modifier.weight(1f),
+                )
+                androidx.compose.material3.Switch(
+                    checked = draft.unlockShape,
+                    onCheckedChange = { onUpdate(draft.copy(unlockShape = it)) },
+                )
             }
-            androidx.compose.material3.Slider(
-                value = draft.fingerprintSize.coerceIn(0.6f, 1.6f),
-                onValueChange = { onUpdate(draft.copy(fingerprintSize = it)) },
-                valueRange = 0.6f..1.6f,
-                colors = sliderColors,
-            )
-        }
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(stringResource(R.string.lock_fp_position), color = style.ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                Text("${draft.fingerprintOffsetY.roundToInt()} dp", color = style.mutedInk, style = MaterialTheme.typography.labelMedium)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(stringResource(R.string.lock_fp_size), color = style.ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text(stringResource(R.string.lock_percent, (draft.fingerprintSize * 100f).roundToInt()), color = style.mutedInk, style = MaterialTheme.typography.labelMedium)
+                }
+                androidx.compose.material3.Slider(
+                    value = draft.fingerprintSize.coerceIn(0.6f, 1.6f),
+                    onValueChange = { onUpdate(draft.copy(fingerprintSize = it)) },
+                    valueRange = 0.6f..1.6f,
+                    colors = sliderColors,
+                )
             }
-            androidx.compose.material3.Slider(
-                value = draft.fingerprintOffsetY.coerceIn(-36f, 240f),
-                onValueChange = { onUpdate(draft.copy(fingerprintOffsetY = it)) },
-                valueRange = -36f..240f,
-                colors = sliderColors,
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(stringResource(R.string.lock_fp_position), color = style.ink, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    Text("${draft.fingerprintOffsetY.roundToInt()} dp", color = style.mutedInk, style = MaterialTheme.typography.labelMedium)
+                }
+                androidx.compose.material3.Slider(
+                    value = draft.fingerprintOffsetY.coerceIn(-36f, 240f),
+                    onValueChange = { onUpdate(draft.copy(fingerprintOffsetY = it)) },
+                    valueRange = -36f..240f,
+                    colors = sliderColors,
+                )
+            }
         }
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -3328,16 +4064,92 @@ private fun LockFingerprintCustomizeOverlay(
     }
 }
 
+@Composable
+private fun LockAppWidgetsRow(
+    widgets: List<LockAppWidget>,
+    holder: com.example.expressivelauncher.data.WidgetHolder,
+    modifier: Modifier = Modifier,
+    onWidgetTap: ((android.appwidget.AppWidgetProviderInfo?) -> Unit)? = null,
+    progress: () -> Float = { 0f },
+) {
+    val latestProgress by rememberUpdatedState(progress)
+    val visible = remember { derivedStateOf { latestProgress() < LOCK_WIDGET_FADE_END } }
+    val valid = remember(widgets, holder) { widgets.filter { holder.info(it.id) != null } }
+    LockWidgetStrip(valid, modifier) { w ->
+        val item = remember(w.id) {
+            com.example.expressivelauncher.data.HomeItem(
+                id = "lock_widget_${w.id}",
+                type = com.example.expressivelauncher.data.ItemType.WIDGET,
+                page = 0,
+                x = 0,
+                y = 0,
+                w = 4,
+                h = 2,
+                widgetId = w.id,
+            )
+        }
+        Box(Modifier.fillMaxSize()) {
+            HomeWidget(
+                item = item,
+                holder = holder,
+                visible = visible,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (onWidgetTap != null) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { onWidgetTap(holder.info(w.id)) },
+                )
+            }
+        }
+    }
+}
+
+// One shared height. Adding another widget divides the existing slot horizontally.
+@Composable
+internal fun LockWidgetStrip(
+    widgets: List<LockAppWidget>,
+    modifier: Modifier = Modifier,
+    content: @Composable (LockAppWidget) -> Unit,
+) {
+    if (widgets.isEmpty()) return
+    BoxWithConstraints(modifier.height(widgets.first().heightDp.coerceIn(64, 280).dp)) {
+        val gap = 8.dp
+        val overflow = widgets.size > 2 && maxWidth < 96.dp * widgets.size + gap * (widgets.size - 1)
+        Row(
+            modifier = Modifier.fillMaxSize().then(
+                if (overflow) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+            ),
+            horizontalArrangement = Arrangement.spacedBy(gap),
+        ) {
+            widgets.forEach { widget ->
+                androidx.compose.runtime.key(widget.id) {
+                    val cell = if (overflow) Modifier.width(96.dp) else Modifier.weight(1f)
+                    Box(cell.clipToBounds(), propagateMinConstraints = true) { content(widget) }
+                }
+            }
+        }
+    }
+}
+
 /**
- * Шторка выбора виджетов экрана блокировки (5 виджетов).
+ * Шторка выбора виджетов экрана блокировки (5 встроенных + реальные виджеты приложений).
  */
 @Composable
 private fun LockWidgetPickerOverlay(
     draft: LockScreenOptions,
+    holder: com.example.expressivelauncher.data.WidgetHolder,
     onUpdate: (LockScreenOptions) -> Unit,
+    onAddAppWidget: () -> Unit,
     onDismiss: () -> Unit,
 ) {
     val haptics = LocalHaptics.current
+    val context = LocalContext.current
+    val pm = remember(context) { context.packageManager }
     data class WidgetChoice(
         val icon: ImageVector,
         val title: String,
@@ -3415,6 +4227,113 @@ private fun LockWidgetPickerOverlay(
                 }
             }
         }
+
+        Spacer(Modifier.height(4.dp))
+        Text(
+            stringResource(R.string.lock_app_widgets),
+            color = style.mutedInk,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 4.dp),
+        )
+        draft.appWidgets.firstOrNull()?.let { first ->
+            val height = first.heightDp
+            Row(
+                Modifier.fillMaxWidth().clip(style.itemShape).background(style.chipBg)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(stringResource(R.string.widget_height), color = style.ink, modifier = Modifier.weight(1f))
+                Text("$height dp", color = style.mutedInk, style = MaterialTheme.typography.labelLarge)
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(style.closeBg)
+                        .clickable {
+                            haptics.play(HapticKind.TICK, HapticGroup.TOUCH)
+                            val nextH = (height - 16).coerceAtLeast(64)
+                            onUpdate(draft.copy(appWidgets = draft.appWidgets.map { it.copy(heightDp = nextH) }))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Remove, stringResource(R.string.lock_height_less), tint = style.ink, modifier = Modifier.size(16.dp))
+                }
+                Box(
+                    Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(style.closeBg)
+                        .clickable {
+                            haptics.play(HapticKind.TICK, HapticGroup.TOUCH)
+                            val nextH = (height + 16).coerceAtMost(280)
+                            onUpdate(draft.copy(appWidgets = draft.appWidgets.map { it.copy(heightDp = nextH) }))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Add, stringResource(R.string.lock_height_more), tint = style.ink, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        draft.appWidgets.forEach { w ->
+            val info = remember(w.id) { holder.info(w.id) }
+            val title = remember(w.id) {
+                info?.let { runCatching { it.loadLabel(pm) }.getOrNull()?.takeIf { s -> s.isNotBlank() } } ?: "Widget #${w.id}"
+            }
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .clip(style.itemShape)
+                    .background(style.chipBg)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Rounded.Layers, null, tint = style.accent, modifier = Modifier.size(18.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(title, color = style.ink, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                Box(
+                    Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(style.closeBg)
+                        .clickable {
+                            haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                            val height = draft.appWidgets.first().heightDp
+                            onUpdate(draft.copy(appWidgets = draft.appWidgets.filterNot { it.id == w.id }
+                                .map { it.copy(heightDp = height) }))
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(Icons.Rounded.Close, null, tint = style.ink, modifier = Modifier.size(16.dp))
+                }
+            }
+        }
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .then(if (style.isGlass) Modifier.liquidPress(subtle = true) else Modifier)
+                .clip(style.itemShape)
+                .background(style.accent.copy(alpha = if (style.isGlass) 0.24f else 0.14f))
+                .clickable {
+                    haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                    onAddAppWidget()
+                }
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Icon(Icons.Rounded.AddCircle, null, tint = style.accent, modifier = Modifier.size(20.dp))
+            Text(
+                stringResource(R.string.lock_app_widget_add),
+                color = style.ink,
+                style = MaterialTheme.typography.bodyLarge,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+        }
     }
 }
 
@@ -3441,10 +4360,11 @@ private fun EditorTopPill(text: String, emphasized: Boolean = false, onClick: ()
     }
     // Светлая тема или светлые обои: вторичная капсула белая с тёмной подписью; синяя «Готово» — всегда с белой
     val light = com.example.expressivelauncher.ui.lightGlassSurface()
+    val ga = com.example.expressivelauncher.ui.theme.glassAccentColors()
     LiquidSurface(
         shape = CircleShape,
         color = when {
-            emphasized -> Color(0xFF0067D9)
+            emphasized -> ga.button
             light -> Color.White
             else -> Color(0xFF1C1E26)
         },
@@ -3460,7 +4380,11 @@ private fun EditorTopPill(text: String, emphasized: Boolean = false, onClick: ()
         Box(Modifier.padding(horizontal = 18.dp, vertical = 9.dp), contentAlignment = Alignment.Center) {
             Text(
                 text,
-                color = if (emphasized || !light) Color.White else Color(0xFF1C1C1E),
+                color = when {
+                    emphasized -> ga.onButton
+                    !light -> Color.White
+                    else -> Color(0xFF1C1C1E)
+                },
                 style = MaterialTheme.typography.labelLarge,
                 fontWeight = FontWeight.Bold,
             )
@@ -3477,12 +4401,37 @@ private fun LockNotificationVisibility(visible: Boolean, content: @Composable ()
     ) { content() }
 }
 
+/** The second swipe scrolls the compact clock out of view, pixel for pixel.
+ * On the return trip the list reaches its first item before the clock follows. */
+private class LockHeaderScroll {
+    private var hidden by mutableFloatStateOf(0f)
+    private var height = 0
+    fun reset() { hidden = 0f }
+
+    fun move(delta: Float): Float {
+        val old = hidden
+        hidden = (old - delta).coerceIn(0f, height.toFloat())
+        return old - hidden
+    }
+
+    fun modifier() = Modifier.clipToBounds().layout { measurable, constraints ->
+        val header = measurable.measure(constraints)
+        height = header.height
+        val shift = hidden.roundToInt().coerceIn(0, height)
+        layout(header.width, height - shift) {
+            if (shift < height) header.placeRelativeWithLayer(0, -shift) {
+                alpha = 1f - lockSmoothStep(0.12f, 1f, shift.toFloat() / height.coerceAtLeast(1))
+            }
+        }
+    }
+}
+
 @Composable
 private fun LockNotificationStack(
     notifications: List<LockNotificationItem>,
     expanded: Boolean,
     expandProgress: () -> Float,
-    sharpWall: Bitmap?,
+    headerScroll: LockHeaderScroll,
     lightWall: Boolean,
     onExpand: () -> Unit,
     onCollapse: () -> Unit,
@@ -3503,7 +4452,20 @@ private fun LockNotificationStack(
     // карточка уходит под стопку и становится прозрачной. В свёрнутом виде показываем только верхнюю.
     val progress by rememberUpdatedState(expandProgress)
     val revealing by remember { derivedStateOf { progress() > 0f } }
-    val visibleItems = if (expanded || revealing) notifications else listOf(notifications.first())
+    val groups = remember(notifications) { notifications.groupBy { it.profile to it.packageName } }
+    var unfolded by remember { mutableStateOf(emptySet<Pair<android.os.UserHandle?, String>>()) }
+    LaunchedEffect(revealing, expanded, groups) {
+        unfolded = if (!revealing && !expanded) emptySet()
+        else unfolded.filterTo(mutableSetOf()) { (groups[it]?.size ?: 0) > 1 }
+    }
+    val visibleItems = remember(groups, unfolded, expanded || revealing) {
+        if (!expanded && !revealing) listOf(notifications.first())
+        else buildList {
+            for ((id, entries) in groups) {
+                if (id in unfolded) addAll(entries) else add(entries.first())
+            }
+        }
+    }
     LaunchedEffect(expanded, notifications.first().key) {
         if (!expanded && (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0)) {
             listState.scrollToItem(0)
@@ -3511,27 +4473,45 @@ private fun LockNotificationStack(
     }
 
     val expandedState = rememberUpdatedState(expanded)
-    val nested = remember {
+    val collapse by rememberUpdatedState(onCollapse)
+    val collapsePx = with(density) { 44.dp.toPx() }
+    val nested = remember(headerScroll, listState, collapsePx) {
         object : NestedScrollConnection {
-            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && expandedState.value && available.y > 26f &&
-                    listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0
-                ) {
-                    onCollapse()
-                    return available
+            private var pull = 0f
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (!expandedState.value || progress() < 0.99f) return Offset.Zero
+                if (available.y < 0f) {
+                    pull = 0f
+                    if (listState.canScrollForward) return Offset(0f, headerScroll.move(available.y))
                 }
                 return Offset.Zero
+            }
+
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (!expandedState.value || available.y <= 0f || listState.canScrollBackward) return Offset.Zero
+                val restored = headerScroll.move(available.y)
+                if (source == NestedScrollSource.UserInput) {
+                    pull += available.y - restored
+                    if (pull >= collapsePx) {
+                        pull = 0f
+                        collapse()
+                    }
+                    return Offset(0f, available.y)
+                }
+                return Offset(0f, restored)
+            }
+
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                pull = 0f
+                return androidx.compose.ui.unit.Velocity.Zero
             }
         }
     }
 
     val theme = LocalThemeSpec.current
-    val cs = MaterialTheme.colorScheme
-    val darkGlass = theme.glass && com.example.expressivelauncher.ui.theme.isDarkFor(LocalSettings.current)
     val dismissThresholdPx = with(density) { 96.dp.toPx() }
-    val expandDragDistancePx = with(density) { 170.dp.toPx() }
-    val peekCount = (notifications.size - 1).coerceIn(0, 2)
-    val peekStep = 7.dp
+    val expandDragDistancePx = with(density) { 220.dp.toPx() }
+    val fx = LocalFx.current
     val cardShape = RoundedCornerShape(if (theme.glass) 24.dp else 28.dp)
 
     val topItem = notifications.first()
@@ -3610,66 +4590,38 @@ private fun LockNotificationStack(
     LazyColumn(
         state = listState,
         userScrollEnabled = expanded,
-        contentPadding = PaddingValues(bottom = if (expanded || revealing) 0.dp else peekStep * peekCount),
         modifier = Modifier
             .fillMaxWidth()
             .clipToBounds()
             .layout { measurable, constraints ->
                 val list = measurable.measure(constraints)
                 val cardHeight = if (firstCardHeight > 0) firstCardHeight else 90.dp.roundToPx()
-                val deckHeight = (cardHeight + (peekStep * peekCount).roundToPx()).coerceAtMost(list.height)
+                val deckHeight = cardHeight.coerceAtMost(list.height)
                 val height = deckHeight + ((list.height - deckHeight) * expandProgress()).roundToInt()
                 layout(list.width, height) { list.placeRelative(0, 0) }
             }
             .offset { IntOffset(0, (verticalDragAnim.value * 0.35f).coerceIn(0f, 24.dp.toPx()).roundToInt()) }
-            .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                val fadePx = 28.dp.toPx().coerceAtMost(size.height * 0.25f)
-                if (expandedState.value && fadePx > 1f) {
-                    if (listState.canScrollBackward) {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.Transparent,
-                                1f to Color.Black,
-                                startY = 0f,
-                                endY = fadePx,
-                            ),
-                            size = androidx.compose.ui.geometry.Size(size.width, fadePx),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    }
-                    if (listState.canScrollForward) {
-                        drawRect(
-                            brush = Brush.verticalGradient(
-                                0f to Color.Black,
-                                1f to Color.Transparent,
-                                startY = size.height - fadePx,
-                                endY = size.height,
-                            ),
-                            topLeft = Offset(0f, size.height - fadePx),
-                            size = androidx.compose.ui.geometry.Size(size.width, fadePx),
-                            blendMode = BlendMode.DstIn,
-                        )
-                    }
-                }
-            }
             .nestedScroll(nested),
         verticalArrangement = Arrangement.spacedBy(if (theme.glass) 10.dp else if (theme.lite) 8.dp else 5.dp),
     ) {
         itemsIndexed(visibleItems, key = { _, item -> item.key }) { index, item ->
             val isFront = index == 0
+            val groupId = item.profile to item.packageName
+            val group = groups.getValue(groupId)
+            val groupHead = group.size > 1 && group.first().key == item.key
+            val isOpen = groupId in unfolded
+            val toggle = { unfolded = if (isOpen) unfolded - groupId else unfolded + groupId }
             // Плавный морфинг скруглений синхронно с раскрытием стопки (никаких резких скачков граней!)
             val morphP by remember { derivedStateOf { expandProgress().coerceIn(0f, 1f) } }
             val expressiveCardShape = when {
                 theme.glass -> cardShape
                 theme.lite -> RoundedCornerShape(16.dp)
-                notifications.size <= 1 -> RoundedCornerShape(28.dp)
+                visibleItems.size <= 1 -> RoundedCornerShape(28.dp)
                 else -> {
                     val inner = (28f - 18f * morphP).coerceIn(10f, 28f).dp
                     when (index) {
                         0 -> RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp, bottomStart = inner, bottomEnd = inner)
-                        notifications.lastIndex -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = 28.dp, bottomEnd = 28.dp)
+                        visibleItems.lastIndex -> RoundedCornerShape(topStart = inner, topEnd = inner, bottomStart = 28.dp, bottomEnd = 28.dp)
                         else -> RoundedCornerShape(inner)
                     }
                 }
@@ -3677,59 +4629,46 @@ private fun LockNotificationStack(
             Box(
                 Modifier
                     .fillMaxWidth()
-                    .then(if (isFront) {
-                        Modifier.onSizeChanged { firstCardHeight = it.height }.then(deckGestures)
-                    } else {
-                        Modifier.graphicsLayer {
-                            alpha = ((expandProgress() - 0.20f) / 0.35f).coerceIn(0f, 1f)
+                    .then(if (expanded && !fx.minimalAnim) Modifier.animateItem(
+                        fadeInSpec = tween(150), placementSpec = spring(0.9f, 520f), fadeOutSpec = tween(100),
+                    ) else Modifier)
+                    .then(if (isFront) Modifier.onSizeChanged { firstCardHeight = it.height }.then(deckGestures) else Modifier)
+                    .graphicsLayer {
+                        val p = progress()
+                        val stagger = (index - 1).coerceIn(0, 4) * 0.055f
+                        val reveal = if (isFront) 1f else lockSmoothStep(0.04f + stagger, 0.64f + stagger, p)
+                        // Animate complete cards. A viewport gradient used to wash out
+                        // individual lines and required an offscreen layer for the list.
+                        val layout = listState.layoutInfo
+                        val info = layout.visibleItemsInfo.firstOrNull { it.key == item.key }
+                        var edge = 0f
+                        if (info != null && info.size > 0 && p > 0f && !fx.minimalAnim && info.size <= layout.viewportEndOffset) {
+                            val clippedTop = (layout.viewportStartOffset - info.offset).coerceAtLeast(0)
+                            val deck = firstCardHeight.coerceAtMost(layout.viewportEndOffset)
+                            val bottom = deck + (layout.viewportEndOffset - deck) * p
+                            val clippedBottom = (info.offset + info.size - bottom).coerceAtLeast(0f)
+                            val fraction = maxOf(clippedTop.toFloat(), clippedBottom) / info.size
+                            edge = lockSmoothStep(0f, 0.76f, fraction)
+                            transformOrigin = TransformOrigin(0.5f, if (clippedTop > 0) 0f else 1f)
                         }
-                    }),
+                        if (edge == 0f) transformOrigin = TransformOrigin.Center
+                        val entering = if (fx.minimalAnim) 0f else 1f - reveal
+                        scaleX = 1f - entering * 0.055f - edge * 0.075f
+                        scaleY = scaleX
+                        translationY = -size.height * 0.28f * entering
+                        alpha = reveal * (1f - edge)
+                    },
             ) {
-                if (isFront) {
-                    for (layer in peekCount downTo 1) {
-                        val inset = 8.dp * layer
-                        if (theme.glass) {
-                            val fillAlpha = if (darkGlass) {
-                                if (layer == 1) 0.42f else 0.22f
-                            } else if (lightWall) {
-                                if (layer == 1) 0.42f else 0.26f
-                            } else {
-                                if (layer == 1) 0.20f else 0.12f
-                            }
-                            val rimAlpha = if (layer == 1) 0.48f else 0.28f
-                            Box(
-                                Modifier
-                                    .matchParentSize()
-                                    .offset(y = peekStep * layer)
-                                    .padding(start = inset, end = inset, top = 4.dp * layer)
-                                    .graphicsLayer { alpha = (1f - expandProgress() * 4f).coerceIn(0f, 1f) }
-                                    .background((if (darkGlass) LiquidDarkMenuColor else Color.White).copy(alpha = fillAlpha), cardShape)
-                                    .border(0.75.dp, Color.White.copy(alpha = rimAlpha), cardShape),
-                            )
-                        } else {
-                            // Material 3 Expressive: чистая многослойная тональная стопка
-                            Box(
-                                Modifier
-                                    .matchParentSize()
-                                    .offset(y = peekStep * layer)
-                                    .padding(start = inset, end = inset)
-                                    .graphicsLayer {
-                                        alpha = (1f - expandProgress() * 4f).coerceIn(0f, 1f) *
-                                            if (layer == 1) 0.8f else 0.45f
-                                    }
-                                    .m3LockSurface(shape = cardShape, containerColor = cs.surfaceContainerHigh, blurAlpha = 0.57f),
-                            )
-                        }
-                    }
-                }
                 LockNotificationCard(
                     item = item,
-                    sharpWall = sharpWall,
+                    moreCount = if (isFront && !expanded && !revealing) notifications.size - 1 else 0,
+                    groupCount = if ((expanded || revealing) && groupHead) group.size else 0,
+                    groupOpen = isOpen,
+                    onToggleGroup = toggle,
                     lightWall = lightWall,
                     cardShape = expressiveCardShape,
-                    glassProgress = expandProgress,
                     enableItemGestures = expanded,
-                    onClick = { onOpen(item) },
+                    onClick = { if (groupHead && !isOpen) toggle() else onOpen(item) },
                     onLongClick = { onLongPressItem(item) },
                     onSwipeDismiss = { onSwipeDismiss(item.key) },
                     modifier = if (isFront && !expanded) {
@@ -3749,10 +4688,12 @@ private fun LockNotificationStack(
 @Composable
 private fun LockNotificationCard(
     item: LockNotificationItem,
-    sharpWall: Bitmap?,
+    moreCount: Int,
+    groupCount: Int,
+    groupOpen: Boolean,
+    onToggleGroup: () -> Unit,
     lightWall: Boolean,
     cardShape: RoundedCornerShape,
-    glassProgress: () -> Float,
     enableItemGestures: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
@@ -3763,11 +4704,9 @@ private fun LockNotificationCard(
     val density = LocalDensity.current
     val theme = LocalThemeSpec.current
     val cs = MaterialTheme.colorScheme
-    val windowSize = LocalWindowInfo.current.containerSize
     val dismissThresholdPx = with(density) { 96.dp.toPx() }
     val dragX = remember(item.key) { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val cardPosition = remember { mutableStateOf(Offset.Zero) }
 
     val cached = remember(item.packageName) { notifAppCache.get(item.packageName) }
     val appInfo by produceState(cached, item.packageName) {
@@ -3804,7 +4743,7 @@ private fun LockNotificationCard(
         theme.glass -> if (lightGlass) Color.White.copy(alpha = 0.55f) else Color.White.copy(alpha = 0.16f)
         else -> cs.surfaceContainerHighest
     }
-    val iconShape = if (theme.glass) RoundedCornerShape(10.dp) else CircleShape
+    val iconShape = if (theme.glass) com.example.expressivelauncher.ui.components.IosIconShape else CircleShape
     val gesturesEnabled by rememberUpdatedState(enableItemGestures)
     val onClickLatest by rememberUpdatedState(onClick)
     val onLongClickLatest by rememberUpdatedState(onLongClick)
@@ -3843,22 +4782,24 @@ private fun LockNotificationCard(
         Row(
             Modifier
                 .fillMaxWidth()
+                .heightIn(min = if (theme.glass) 64.dp else 0.dp)
                 .clip(cardShape)
-                .combinedClickable(
-                    enabled = enableItemGestures,
+                // The collapsed deck owns taps. A disabled nested clickable would
+                // still consume the pointer before it reaches that parent.
+                .then(if (enableItemGestures) Modifier.combinedClickable(
                     onClick = { onClickLatest() },
                     onLongClick = { onLongClickLatest() },
-                )
+                ) else Modifier)
                 .padding(
                     horizontal = if (theme.glass) 14.dp else 16.dp,
-                    vertical = if (theme.glass) 11.dp else 14.dp,
+                    vertical = if (theme.glass) 12.dp else 14.dp,
                 ),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(11.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (theme.glass) 10.dp else 11.dp),
         ) {
             Box(
                 Modifier
-                    .size(if (theme.glass) 36.dp else 40.dp)
+                    .size(if (theme.glass) 38.33.dp else 40.dp)
                     .clip(iconShape)
                     .background(iconPlateBg),
                 contentAlignment = Alignment.Center,
@@ -3875,13 +4816,18 @@ private fun LockNotificationCard(
                     Text(
                         item.title.ifEmpty { appInfo?.first.orEmpty() },
                         color = ink,
-                        style = MaterialTheme.typography.titleSmall.copy(shadow = textShadow),
+                        style = if (theme.glass) MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp, lineHeight = 18.sp, shadow = textShadow)
+                            else MaterialTheme.typography.titleSmall.copy(shadow = textShadow),
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(8.dp))
+                    if (moreCount > 0) {
+                        Text("+$moreCount", color = ink, style = MaterialTheme.typography.labelMedium)
+                        Spacer(Modifier.width(8.dp))
+                    }
                     Text(
                         relTime ?: stringResource(R.string.lock_notifications_now),
                         color = ink.copy(alpha = 0.72f),
@@ -3892,9 +4838,27 @@ private fun LockNotificationCard(
                     Text(
                         item.text,
                         color = ink.copy(alpha = 0.88f),
-                        style = MaterialTheme.typography.bodyMedium.copy(shadow = textShadow),
+                        style = if (theme.glass) MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp, lineHeight = 18.sp, shadow = textShadow)
+                            else MaterialTheme.typography.bodyMedium.copy(shadow = textShadow),
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (groupCount > 1) {
+                val turn by animateFloatAsState(if (groupOpen) 180f else 0f, label = "groupChevron")
+                Row(
+                    Modifier.clip(CircleShape)
+                        .background(ink.copy(alpha = 0.09f))
+                        .then(if (enableItemGestures) Modifier.clickable(onClick = onToggleGroup) else Modifier)
+                        .padding(horizontal = 10.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(groupCount.toString(), color = ink, style = MaterialTheme.typography.labelLarge)
+                    Icon(
+                        Icons.Rounded.ExpandMore,
+                        stringResource(if (groupOpen) R.string.lock_group_collapse else R.string.lock_group_expand),
+                        tint = ink, modifier = Modifier.size(20.dp).graphicsLayer { rotationZ = turn },
                     )
                 }
             }
@@ -3913,78 +4877,19 @@ private fun LockNotificationCard(
         return
     }
 
-    val fluidity = LocalSettings.current.glassFluidity
+    // Keep contrast for text on opposite-brightness wallpapers, without blurring the lens.
     val opacity = when {
-        darkGlass && lightWall -> 0.64f
-        darkGlass -> 0.43f
-        lightWall -> 0.35f
-        else -> 0.66f
+        LocalFx.current.lite -> 0.9f
+        darkGlass == lightWall -> 0.58f
+        else -> (LocalSettings.current.glassOpacity * 0.3f).coerceIn(0.10f, 0.5f)
     }
-    val glassTint = (if (darkGlass) LiquidDarkMenuColor else Color.White).copy(alpha = opacity)
-    Box(
-        modifier = cardModifier
-            .onGloballyPositioned { coords ->
-                cardPosition.value = coords.positionInWindow()
-            }
-            .drawWithCache {
-                val r = 24.dp.toPx()
-                val rect = RectF(0f, 0f, size.width, size.height)
-                val wallShader = if (sharpWall != null && windowSize.width > 0 && windowSize.height > 0) {
-                    BitmapShader(sharpWall, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
-                        val wm = Matrix()
-                        setCropWallMatrix(wm, sharpWall.width, sharpWall.height, windowSize.width, windowSize.height)
-                        setLocalMatrix(wm)
-                    }
-                } else null
-                val liquidShader = if (Build.VERSION.SDK_INT >= 33) {
-                    RuntimeShader(NOTIF_LIQUID_AGSL).apply {
-                        val empty = LinearGradient(0f, 0f, 1f, 0f, 0, 0, Shader.TileMode.CLAMP)
-                        setInputShader("wall", wallShader ?: empty)
-                        setFloatUniform("size", size.width, size.height)
-                        setFloatUniform("radius", r)
-                        val half = minOf(size.width, size.height) * 0.5f
-                        setFloatUniform("band", minOf(30.dp.toPx(), half * 0.96f).coerceAtLeast(1f))
-                        setFloatUniform("dp", 1.dp.toPx())
-                        setFloatUniform("tint", glassTint.red, glassTint.green, glassTint.blue, glassTint.alpha)
-                        setFloatUniform("useWall", if (wallShader != null) 1f else 0f)
-                    }
-                } else null
-                val liquidPaint = liquidShader?.let { Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = it } }
-                val fallbackFill = if (liquidPaint == null) Paint(Paint.ANTI_ALIAS_FLAG).apply { color = glassTint.toArgb() } else null
-                val stroke = 1.2.dp.toPx()
-                val innerRect = RectF(stroke * 0.5f, stroke * 0.5f, size.width - stroke * 0.5f, size.height - stroke * 0.5f)
-                val fallbackRim = if (liquidPaint == null) Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE
-                    strokeWidth = stroke
-                    shader = Specular.cornerRim(size.width, size.height, 1.0f, rim = 0.22f)
-                } else null
-                var lastX = Float.NaN
-                var lastY = Float.NaN
-                var lastProgress = Float.NaN
-                onDrawBehind {
-                    drawIntoCanvas { cv ->
-                        val c = cv.nativeCanvas
-                        if (liquidPaint != null && Build.VERSION.SDK_INT >= 33) {
-                            val origin = cardPosition.value
-                            val progress = glassProgress()
-                            if (origin.x != lastX || origin.y != lastY) {
-                                lastX = origin.x
-                                lastY = origin.y
-                                liquidShader.setFloatUniform("cardOrigin", origin.x, origin.y)
-                            }
-                            if (progress != lastProgress) {
-                                lastProgress = progress
-                                val bend = ((16f - 4f * progress) * fluidity).dp.toPx().coerceAtMost(size.height * 0.57f)
-                                liquidShader.setFloatUniform("bendPx", bend)
-                            }
-                            c.drawRoundRect(rect, r, r, liquidPaint)
-                        } else {
-                            fallbackFill?.let { c.drawRoundRect(rect, r, r, it) }
-                            fallbackRim?.let { c.drawRoundRect(innerRect, r, r, it) }
-                        }
-                    }
-                }
-            },
+    LiquidSurface(
+        shape = cardShape,
+        modifier = cardModifier,
+        clearTint = if (darkGlass) Color(0xFF0C0D10) else Color.White,
+        tintAlphaOverride = opacity,
+        shadow = false,
+        blockTouches = false,
     ) { cardBody() }
 }
 
@@ -3997,7 +4902,8 @@ private fun rememberLockTilt(active: Boolean): State<Offset> {
     val context = LocalContext.current
     val state = remember { mutableStateOf(Offset.Zero) }
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    val trackTilt = active && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
+    val fx = LocalFx.current
+    val trackTilt = active && !fx.lite && !fx.pauseBackground && lifecycle.isAtLeast(Lifecycle.State.RESUMED)
     androidx.compose.runtime.DisposableEffect(context, trackTilt) {
         if (!trackTilt) {
             state.value = Offset.Zero
@@ -4058,6 +4964,7 @@ private class ClockRenderCache {
     var secondaryPath: Path? = null
     var glassPath: Path? = null
     var compactGlassPath: Path? = null
+    var liquidCompression = 0f
     var compactPath: Path? = null
     var compactSecondaryPath: Path? = null
     var isEmpty: Boolean = true
@@ -4157,7 +5064,7 @@ private fun LockClockDisplay(
     val stacked = options.face == LockClockFace.STACKED && maxHeightDp >= 240f
     val widthSetting = options.width.coerceIn(0.6f, 1.2f)
     val fullHeightDp = computeLockClockHeightDp(options, compact, maxWidthDp, maxHeightDp).coerceAtMost(heightLimitDp)
-    val compressedHeightDp = computeCompressedClockHeightDp(options, compact, fullHeightDp)
+    val compressedHeightDp = computeCompressedClockHeightDp(options, compact, fullHeightDp, glass)
     val primaryColor = cs.primary
     val tertiaryColor = cs.tertiary
     val expressivePair = remember(primaryColor, tertiaryColor, lightWall, options.useAccent, options.face) {
@@ -4201,17 +5108,23 @@ private fun LockClockDisplay(
         pixelStyle && options.face == LockClockFace.BOLD -> expressivePair.second
         else -> tint
     }
+    val lite = LocalFx.current.lite
+    val optics = LocalSettings.current
+    val clockHighlight = LocalClockHighlight.current ?: optics.glassHighlightStrength
+    val glassLens = glass && !lite
     val clockLayout = remember { mutableStateOf<LayoutCoordinates?>(null) }
-    val lens = remember(glass, wallpaper) {
-        if (glass && Build.VERSION.SDK_INT >= 33 && wallpaper != null) LockClockGlass(wallpaper.asAndroidBitmap())
+    val glassPhoto = LocalLockGlassWall.current?.image ?: wallpaper
+    val lens = remember(glassLens, glassPhoto) {
+        if (glassLens && Build.VERSION.SDK_INT >= 33 && glassPhoto != null) LockClockGlass(glassPhoto)
         else null
     }
-    val compactLens = remember(lens, tall, wallpaper) {
-        if (lens != null && tall && wallpaper != null && Build.VERSION.SDK_INT >= 33)
-            LockClockGlass(wallpaper.asAndroidBitmap())
+    val canCompress = !compact && !tall && (isPixelFace || stacked)
+    val compactLens = remember(lens, canCompress, glassPhoto) {
+        if (lens != null && canCompress && glassPhoto != null && Build.VERSION.SDK_INT >= 33)
+            LockClockGlass(glassPhoto)
         else null
     }
-    val clockBlur = if (theme.accentChrome && !LocalFx.current.lite && wallpaperLayout != null) options.clockBlur else 0f
+    val clockBlur = if (theme.accentChrome && !lite && wallpaperLayout != null) options.clockBlur else 0f
     val blurredDigits by produceState<Bitmap?>(null, wallpaper, clockBlur) {
         value = if (clockBlur > 0f && wallpaper != null) {
             withContext(Dispatchers.Default) { blurLockBitmap(wallpaper.asAndroidBitmap(), 0.3f + clockBlur * 1.55f) }
@@ -4241,18 +5154,20 @@ private fun LockClockDisplay(
                 val tintArgb = tint.toArgb()
                 val secArgb = secondaryTint.toArgb()
                 val accArgb = accent.toArgb()
+                val shadowOn = !glass && !lite
                 val paintChanged = renderCache.density != density ||
                     renderCache.tintArgb != tintArgb ||
                     renderCache.secondaryTintArgb != secArgb ||
                     renderCache.thickness != clockThickness ||
                     renderCache.accentArgb != accArgb ||
-                    renderCache.glass != glass
+                    renderCache.glass != glass ||
+                    (renderCache.shadowPaint != null) != shadowOn
                 if (paintChanged) {
                     renderCache.glowStrength = 0f
                     renderCache.tintArgb = tintArgb
                     renderCache.secondaryTintArgb = secArgb
                     renderCache.accentArgb = accArgb
-                    renderCache.shadowPaint = if (glass) null else Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    renderCache.shadowPaint = if (!shadowOn) null else Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         color = Color.Black.copy(alpha = if (lightWall) 0.10f else 0.22f).toArgb()
                         maskFilter = BlurMaskFilter(6.dp.toPx(), BlurMaskFilter.Blur.NORMAL)
                     }
@@ -4267,13 +5182,17 @@ private fun LockClockDisplay(
                     renderCache.rimPaint.color = tint.copy(alpha = 0.96f).toArgb()
                     renderCache.shadowOffset = 2.5.dp.toPx()
                 }
-                val fullHPx = fullHeightDp.dp.toPx() + (if (compact) 8.dp else 14.dp).toPx()
+                // Use the measured height for the sculpted clock. Rebuild only as
+                // the height changes so curves, stroke widths and dots remain round.
+                val fullHPx = if (tall) size.height else fullHeightDp.dp.toPx() + (if (compact) 8.dp else 14.dp).toPx()
                 val compHPx = compressedHeightDp.dp.toPx() + (if (compact) 8.dp else 14.dp).toPx()
                 val twoLine = (isPixelFace || stacked) && fullHPx >= 132f * density
-                val hasDualMode = !compact && (twoLine || tall)
-                // Кэшируем геометрию по целевым высотам (fullHPx / compHPx), а не по живому size.height:
-                // при растягивании уведомлений 0 перестроений Path и плавный 120 FPS кросс-морфинг на GPU!
+                val hasDualMode = !compact && twoLine && !tall
+                // Short layouts can hit the minimum height early. Continue easing
+                // the glyph shapes even if the last few frames occupy the same pixels.
+                val compression = if (tall && !compact) compressProgress().coerceIn(0f, 1f) else 0f
                 val geomChanged = renderCache.time != time ||
+                    renderCache.liquidCompression != compression ||
                     abs(renderCache.widthPx - size.width) > 0.5f ||
                     abs(renderCache.fullHeightPx - fullHPx) > 0.5f ||
                     abs(renderCache.compactHeightPx - compHPx) > 0.5f ||
@@ -4288,6 +5207,7 @@ private fun LockClockDisplay(
                     renderCache.lensRef !== lens
                 if (geomChanged) {
                     renderCache.time = time
+                    renderCache.liquidCompression = compression
                     renderCache.widthPx = size.width
                     renderCache.fullHeightPx = fullHPx
                     renderCache.compactHeightPx = compHPx
@@ -4301,6 +5221,7 @@ private fun LockClockDisplay(
                     renderCache.glass = glass
                     renderCache.lensRef = lens
 
+                    val tallMasks = if (tall && lens != null) mutableListOf<Path>() else null
                     fun buildForHeight(hPx: Float, twoLineMode: Boolean): ClockPaths = when {
                         tall -> {
                             val padX = 3.dp.toPx()
@@ -4313,7 +5234,13 @@ private fun LockClockDisplay(
                                     widthSetting,
                                     clockThickness,
                                     options.roundness,
-                                ).apply { offset(padX, padY) },
+                                    glassMasks = tallMasks,
+                                    compression = compression,
+                                    roundedCompact = glass,
+                                ).apply {
+                                    offset(padX, padY)
+                                    tallMasks?.forEach { it.offset(padX, padY) }
+                                },
                             )
                         }
                         isPixelFace -> {
@@ -4346,10 +5273,6 @@ private fun LockClockDisplay(
                     val builtFull = buildForHeight(fullHPx, twoLineMode = twoLine)
                     val builtCompact = when {
                         !hasDualMode -> null
-                        tall -> buildFallbackTextClockPath(
-                            time, LockClockFace.SOFT, false, size.width, compHPx, widthSetting,
-                            density, clockThickness, options.roundness,
-                        )
                         else -> buildForHeight(compHPx, twoLineMode = false)
                     }
                     val combined = builtFull.combined()
@@ -4366,14 +5289,14 @@ private fun LockClockDisplay(
                     if (!bounds.isEmpty && Build.VERSION.SDK_INT >= 33) {
                         renderCache.glassPath = combined
                         renderCache.compactGlassPath = if (compactLens != null) builtCompact?.combined() else null
-                        lens?.updateGeometry(combined, density)
+                        lens?.updateGeometry(combined, density, tallMasks)
                         renderCache.compactGlassPath?.let { compactLens?.updateGeometry(it, density) }
                     }
                 }
                 if (renderCache.isEmpty) return@drawBehind
                 if (Build.VERSION.SDK_INT >= 33) {
-                    lens?.setTint(tint, options.clockOpacity)
-                    compactLens?.setTint(tint, options.clockOpacity)
+                    lens?.setMaterial(tint, options.clockOpacity, optics.glassFluidity, clockHighlight, optics.glassIconHighlight)
+                    compactLens?.setMaterial(tint, options.clockOpacity, optics.glassFluidity, clockHighlight, optics.glassIconHighlight)
                 }
                 val liveTilt = tilt()
                 val progress = compressProgress().coerceIn(0f, 1f)
@@ -4418,7 +5341,6 @@ private fun LockClockDisplay(
                             val refracted = Build.VERSION.SDK_INT >= 33 &&
                                 clockLens?.draw(
                                     native,
-                                    (if (path1 === cp1) renderCache.compactGlassPath else renderCache.glassPath) ?: path1,
                                     clockLayout.value,
                                     wallpaperLayout?.value,
                                     liveTilt,
@@ -4441,8 +5363,9 @@ private fun LockClockDisplay(
 
                     if (cp1 != null && progress > 0.002f) {
                         // Плавный GPU кросс-морфинг 2-строчных часов в компактную 1-строчную версию
-                        val expAlpha = 1f - lockSmoothStep(0.25f, 0.57f, progress)
-                        val compAlpha = lockSmoothStep(0.38f, 0.72f, progress)
+                        // Keep both Material faces legible through the handover.
+                        val compAlpha = lockSmoothStep(0.46f, 0.76f, progress)
+                        val expAlpha = 1f - compAlpha
                         val cx = size.width * 0.5f
                         if (expAlpha > 0.004f) {
                             val sExp = (size.height / fullHPx).coerceAtMost(1f)
@@ -4465,9 +5388,9 @@ private fun LockClockDisplay(
                             drawClockSet(cp1, cp2, compAlpha, sComp, sComp, dx, dy)
                             native.restore()
                         }
-                    } else if (progress > 0.002f && fullHPx > 1f) {
+                    } else if (!tall && progress > 0.002f && fullHPx > 1f) {
                         // Однострочные часы: плавное пропорциональное сжатие на GPU без перестроения Path
-                        val compactGlyphHeight = compressedHeightDp.dp.toPx() * if (tall) 0.96f else 0.72f
+                        val compactGlyphHeight = compressedHeightDp.dp.toPx() * 0.72f
                         val compactScale = (compactGlyphHeight / renderCache.glyphHeightPx.coerceAtLeast(1f)).coerceAtMost(1f)
                         val scale = 1f + (compactScale - 1f) * progress
                         native.save()
@@ -4675,7 +5598,7 @@ private fun LockUnlockControl(
         LiquidSurface(
             shape = CircleShape,
             clearTint = Color(0xFF16161A),
-            tintAlphaOverride = 0.46f,
+            tintAlphaOverride = if (LocalFx.current.lite) 0.46f else null,
             frosted = false,
             shadow = true,
             blockTouches = false,
@@ -4761,11 +5684,33 @@ private fun LockUnlockControl(
         }
         return
     }
+    if (!showShape) {
+        Box(
+            modifier = modifier
+                .size(padSize)
+                .liquidPress(interactive)
+                .clip(CircleShape)
+                .then(
+                    if (interactive) Modifier.clickable {
+                        haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                        unlockCb()
+                    } else Modifier
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                if (isFp) Icons.Rounded.Fingerprint else Icons.Rounded.Lock,
+                contentDescription = stringResource(if (isFp) R.string.lock_system_authenticate else R.string.lock_unlock),
+                tint = Color.White.copy(alpha = 0.96f),
+                modifier = Modifier.size(iconSize),
+            )
+        }
+        return
+    }
     LiquidSurface(
         shape = CircleShape,
         color = Color.White,
         clearTint = Color(0xFF16161A),
-        tintAlphaOverride = if (showShape) 0.36f else 0f,
         frosted = false,
         shadow = true,
         blockTouches = false,
@@ -4773,7 +5718,6 @@ private fun LockUnlockControl(
             .size(padSize)
             .liquidPress(interactive)
             .clip(CircleShape)
-            .then(if (showShape) Modifier.border(0.5.dp, Color.White.copy(alpha = 0.25f), CircleShape) else Modifier)
             .then(
                 if (interactive) Modifier.clickable {
                     haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
@@ -4855,7 +5799,7 @@ private fun LockGlassQuickButton(
         shape = CircleShape,
         color = Color.White,
         clearTint = Color(0xFF16161A),
-        tintAlphaOverride = if (active) 0.95f else 0.36f,
+        tintAlphaOverride = if (active) 0.82f else null,
         frosted = active,
         shadow = true,
         blockTouches = false,

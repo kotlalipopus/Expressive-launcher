@@ -2,6 +2,8 @@
 
 package com.example.expressivelauncher.ui.drawer
 
+import com.example.expressivelauncher.data.effectiveDrawerIconScale
+
 import com.example.expressivelauncher.ui.theme.accentColors
 import com.example.expressivelauncher.data.displayLabel
 import com.example.expressivelauncher.ui.settings.panelColor
@@ -108,7 +110,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
@@ -128,7 +133,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Velocity
@@ -303,19 +308,25 @@ fun AppDrawer(
     if (isGlassTheme) {
         val active by remember(drawer) { derivedStateOf { drawer.progress > 0.001f } }
         val fullyOpen by remember(drawer) { derivedStateOf { drawer.progress >= 0.999f } }
+        val switchProfile = remember { { v: Boolean -> workTab = v } }
+        val dismissDrawer = remember(drawer, spatial) { { drawer.animateTo(0f, spatial) } }
+        val openSettingsFromLib = remember(drawer, spatial, actions) {
+            {
+                drawer.animateTo(0f, spatial)
+                actions.openSettings()
+            }
+        }
+        val webSearchFromLib = remember(actions) { { url: String -> actions.openUrl(url) } }
         // Как и обычную сетку, библиотеку строим один раз. За границей окна она не перехватывает касания.
         com.example.expressivelauncher.ui.home.AppLibraryOverlay(
             apps = shownApps,
             workTab = if (hasWork) workTab else null,
-            onSwitchProfile = { workTab = it },
-            onDismiss = { drawer.animateTo(0f, spatial) },
+            onSwitchProfile = switchProfile,
+            onDismiss = dismissDrawer,
             onLaunch = launchApp,
             onMenu = holdApp,
-            onOpenSettings = {
-                drawer.animateTo(0f, spatial)
-                actions.openSettings()
-            },
-            onWebSearch = { url -> actions.openUrl(url) },
+            onOpenSettings = openSettingsFromLib,
+            onWebSearch = webSearchFromLib,
             focusSearchSignal = if (fullyOpen) searchRequest else 0,
             autoFocusSearch = autoKeyboard && fullyOpen,
             active = active,
@@ -326,6 +337,9 @@ fun AppDrawer(
                     val progress = drawer.progress.coerceIn(0f, 1f)
                     alpha = progress
                     translationY = if (progress <= 0.001f) size.height else (1f - progress) * 32.dp.toPx()
+                    compositingStrategy = if (progress > 0f && progress < 1f) {
+                        androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                    } else androidx.compose.ui.graphics.CompositingStrategy.Auto
                 }
                 .then(releaseGuard)
                 .nestedScroll(connection),
@@ -333,10 +347,22 @@ fun AppDrawer(
         return
     }
     // Тон листа и цвет подписей меняются вместе с режимом лаунчера.
+    val fx = LocalFx.current
     val ac = accentColors()
     val surface = if (accent) ac.sheet else cs.surface
     val onDrawer = if (accent) ac.onSheet else cs.onSurface
-    val results = remember(query, shownApps) { SearchLogic.searchApps(shownApps, query) }
+    // Keep ranking synchronous for typing and IME Search. Build the sorted corpus once
+    // off the UI thread after the drawer opens, so startup/drag frames do not pay for it.
+    val indexState = remember(shownApps) { mutableStateOf<SearchLogic.Index?>(null) }
+    LaunchedEffect(shownApps, drawer) {
+        if (shownApps.isEmpty() || indexState.value != null) return@LaunchedEffect
+        snapshotFlow { drawer.progress >= 0.999f }.first { it }
+        indexState.value = withContext(Dispatchers.Default) { SearchLogic.buildIndex(shownApps) }
+    }
+    val searchIndex = indexState.value
+    val results = remember(query, shownApps, searchIndex) {
+        searchIndex?.search(query) ?: SearchLogic.searchApps(shownApps, query)
+    }
     LaunchedEffect(Unit) { com.example.expressivelauncher.data.RecentApps.load(context) }
     val recentKeys = com.example.expressivelauncher.data.RecentApps.keys
     val suggestions = remember(shownApps, recentKeys) {
@@ -351,10 +377,16 @@ fun AppDrawer(
                 val clamped = drawer.progress.coerceIn(0f, 1f)
                 translationY = (1f - clamped) * size.height
                 alpha = (drawer.progress * 4f).coerceIn(0f, 1f)
-                // Углы подтягиваются по мере открытия
-                val corner = ((if (accent) 56f else 32f) * (1f - clamped)).dp
-                shape = RoundedCornerShape(topStart = corner, topEnd = corner)
-                clip = true
+                // В энергосбережении не пересоздаём RoundedCornerShape и не создаём полноэкранный offscreen-слой
+                if (!fx.lite) {
+                    val corner = ((if (accent) 56f else 32f) * (1f - clamped)).dp
+                    shape = RoundedCornerShape(topStart = corner, topEnd = corner)
+                    clip = true
+                } else {
+                    compositingStrategy = if (clamped > 0f && clamped < 1f) {
+                        androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                    } else androidx.compose.ui.graphics.CompositingStrategy.Auto
+                }
             }
             // При размытии меню остаётся полупрозрачным, иначе эффекта просто не видно
             .background(
@@ -373,8 +405,8 @@ fun AppDrawer(
         Column(
             Modifier
                 .fillMaxSize()
-                // Панель отмеченных приложений размывает список под собой
-                .backdropSource(drawerBackdrop)
+                // Панель отмеченных приложений размывает список под собой (в энергосбережении — без записи слоя)
+                .then(if (fx.lite) Modifier else Modifier.backdropSource(drawerBackdrop))
                 .windowInsetsPadding(WindowInsets.statusBars),
         ) {
             // «Ручка» и заголовок — зона для закрытия протягиванием
@@ -420,8 +452,7 @@ fun AppDrawer(
             AnimatedContent(
                 targetState = query.isNotBlank(),
                 modifier = Modifier.weight(1f).fillMaxWidth()
-                    .then(if (topSearch) Modifier.imePadding() else Modifier)
-                    .fadeUnderNavigationBar(navInset),
+                    .then(if (topSearch) Modifier.imePadding() else Modifier),
                 transitionSpec = {
                     (fadeIn(motion.fastEffectsSpec()) + scaleIn(motion.defaultSpatialSpec(), initialScale = 0.94f)) togetherWith
                         (fadeOut(motion.fastEffectsSpec()) + scaleOut(motion.fastSpatialSpec(), targetScale = 0.97f))
@@ -523,8 +554,8 @@ private fun SuggestedApp(app: AppInfo, onLaunch: (AppInfo, Rect?) -> Unit, onMen
         modifier.heightIn(min = 48.dp),
         contentAlignment = Alignment.Center,
     ) {
-        val preferredSize = (60f * LocalSettings.current.iconScale).coerceIn(58f, 68f).dp
-        val iconSize = minOf(preferredSize, (maxWidth - 3.dp).coerceAtLeast(1.dp))
+        val preferredSize = (52f * LocalSettings.current.effectiveDrawerIconScale).dp
+        val iconSize = minOf(preferredSize, (maxWidth - 8.dp).coerceAtLeast(0.dp))
         val iconPx = with(LocalDensity.current) { iconSize.toPx() }
         Box(
             Modifier.fillMaxWidth().height(maxOf(48.dp, iconSize))
@@ -533,7 +564,7 @@ private fun SuggestedApp(app: AppInfo, onLaunch: (AppInfo, Rect?) -> Unit, onMen
                     { rect -> onMenu(app, rect) },
                 ),
             contentAlignment = Alignment.Center,
-        ) { AppIconImage(app, iconSize, showBadge = false) }
+        ) { AppIconImage(app, iconSize, showBadge = false, useGlobalStyle = true) }
     }
 }
 
@@ -603,12 +634,17 @@ private fun PickedBar(count: Int, onAdd: () -> Unit, onClear: () -> Unit) {
 /** Отметка на значке в режиме выбора: приложение уменьшается, в углу появляется галочка. */
 @Composable
 private fun PickedIcon(app: AppInfo, size: androidx.compose.ui.unit.Dp) {
-    val on = app.key in LocalPicked.current
+    val picked = LocalPicked.current
+    if (picked.isEmpty()) {
+        AppIconImage(app, size, useGlobalStyle = true)
+        return
+    }
+    val on = app.key in picked
     val cs = MaterialTheme.colorScheme
     val motion = MaterialTheme.motionScheme
     val scale by animateFloatAsState(if (on) 0.82f else 1f, motion.fastSpatialSpec(), label = "pickScale")
     Box {
-        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) { AppIconImage(app, size) }
+        Box(Modifier.graphicsLayer { scaleX = scale; scaleY = scale }) { AppIconImage(app, size, useGlobalStyle = true) }
         AnimatedVisibility(
             on,
             Modifier.align(Alignment.TopEnd),
@@ -714,7 +750,16 @@ private fun SearchField(
                     Icon(if (typing) Icons.Rounded.Close else Icons.Rounded.MoreVert, stringResource(if (typing) R.string.clear_search else R.string.drawer_options), tint = actionTint)
                 }
             }
-            DropdownMenu(expanded = overflow, onDismissRequest = { setOverflow(false) }, shape = MaterialTheme.shapes.large) {
+            val menuGlass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
+            val menuDark = com.example.expressivelauncher.ui.theme.isDarkFor(settings)
+            DropdownMenu(
+                expanded = overflow,
+                onDismissRequest = { setOverflow(false) },
+                shape = if (menuGlass) RoundedCornerShape(22.dp) else MaterialTheme.shapes.large,
+                containerColor = if (menuGlass) (if (menuDark) com.example.expressivelauncher.ui.home.LiquidDarkMenuColor else Color(0xFFF6F7FB)).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surfaceContainer,
+                border = if (menuGlass) androidx.compose.foundation.BorderStroke(0.75.dp, if (menuDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)) else null,
+                tonalElevation = if (menuGlass) 0.dp else 3.dp,
+            ) {
                 DropdownMenuItem(
                     text = { Text(stringResource(if (settings.drawerStyle == DrawerStyle.GRID) R.string.drawer_as_list else R.string.drawer_as_grid)) },
                     onClick = {
@@ -817,21 +862,31 @@ private fun AppsContent(apps: List<AppInfo>, drawer: DrawerState, onLaunch: (App
     val showScroller = settings.fastScroller && letters.size > 1
     val accent = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.accentChrome
 
-    Box(Modifier.fillMaxSize()) {
+    val startPad = 12.dp
+    val endPad = if (showScroller) (if (accent) 24.dp else 44.dp) else 12.dp
+
+    androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxSize()) {
+        val gridWidth = (maxWidth - startPad - endPad).coerceAtLeast(0.dp)
+        val colW = gridWidth / columns.coerceAtLeast(1)
+        val tileIconSize = minOf((52f * settings.effectiveDrawerIconScale).dp, (colW - 10.dp).coerceAtLeast(0.dp))
+        val fx = LocalFx.current
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             // Один слой для всей сетки. Во время жеста нет подписки на прогресс у каждого значка.
-            modifier = Modifier.fillMaxSize().graphicsLayer {
-                translationY = (1f - drawer.progress.coerceIn(0f, 1f)) * 64.dp.toPx()
-            },
+            modifier = Modifier.fillMaxSize().then(
+                if (fx.minimalAnim) Modifier else Modifier.graphicsLayer {
+                    val shift = if (fx.lightAnim) 28.dp.toPx() else 64.dp.toPx()
+                    translationY = (1f - drawer.progress.coerceIn(0f, 1f)) * shift
+                }
+            ),
             state = state,
             // Под панелью отмеченных приложений последний ряд не должен прятаться
-            contentPadding = PaddingValues(start = 12.dp, end = if (showScroller) (if (accent) 24.dp else 44.dp) else 12.dp, top = 4.dp, bottom = navInset + if (LocalPicked.current.isNotEmpty()) 100.dp else 16.dp),
+            contentPadding = PaddingValues(start = startPad, end = endPad, top = 4.dp, bottom = navInset + if (LocalPicked.current.isNotEmpty()) 100.dp else 16.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             itemsIndexed(list, key = { _, app -> app.key }) { _, app ->
-                val motion = Modifier.animateItem()
-                if (isGrid) AppTile(app, onLaunch, onMenu, motion) else AppRow(app, onLaunch, onMenu, motion)
+                val motion = if (fx.reducedAnim) Modifier else Modifier.animateItem()
+                if (isGrid) AppTile(app, tileIconSize, onLaunch, onMenu, motion) else AppRow(app, onLaunch, onMenu, motion)
             }
         }
         if (showScroller && accent) {
@@ -876,10 +931,15 @@ private fun AppsContent(apps: List<AppInfo>, drawer: DrawerState, onLaunch: (App
 }
 
 @Composable
-private fun AppTile(app: AppInfo, onLaunch: (AppInfo, Rect?) -> Unit, onMenu: (AppInfo, Rect) -> Unit, modifier: Modifier = Modifier) {
+private fun AppTile(
+    app: AppInfo,
+    iconSize: androidx.compose.ui.unit.Dp,
+    onLaunch: (AppInfo, Rect?) -> Unit,
+    onMenu: (AppInfo, Rect) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val settings = LocalSettings.current
-    val showLabel = settings.drawerLabels && com.example.expressivelauncher.data.AppStyles.of(app.key)?.hideLabel != true
-    val iconSize = (56 * settings.iconScale).dp
+    val showLabel = settings.drawerLabels
     val density = LocalDensity.current
     val iconPx = with(density) { iconSize.toPx() }
     val topPx = with(density) { 10.dp.toPx() }
@@ -905,14 +965,20 @@ private fun AppTile(app: AppInfo, onLaunch: (AppInfo, Rect?) -> Unit, onMenu: (A
 @Composable
 private fun AppRow(app: AppInfo, onLaunch: (AppInfo, Rect?) -> Unit, onMenu: (AppInfo, Rect) -> Unit, modifier: Modifier = Modifier) {
     val settings = LocalSettings.current
-    val iconSize = (46 * settings.iconScale).dp
+    val iconSize = (44f * settings.effectiveDrawerIconScale).coerceIn(
+        if (settings.drawerIconScale == null) 36f else 30f, if (settings.drawerIconScale == null) 54f else 58f,
+    ).dp
     val density = LocalDensity.current
     val iconPx = with(density) { iconSize.toPx() }
     val startPx = with(density) { 12.dp.toPx() }
+    val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
     Row(
         modifier.fillMaxWidth().clip(MaterialTheme.shapes.large)
             .bouncyClickable(
-                { r -> onLaunch(app, Rect(r.left + startPx, r.center.y - iconPx / 2f, r.left + startPx + iconPx, r.center.y + iconPx / 2f)) },
+                { r ->
+                    val left = if (rtl) r.right - startPx - iconPx else r.left + startPx
+                    onLaunch(app, Rect(left, r.center.y - iconPx / 2f, left + iconPx, r.center.y + iconPx / 2f))
+                },
                 { r -> onMenu(app, r) },
             )
             .padding(horizontal = 12.dp, vertical = 8.dp),
@@ -966,15 +1032,20 @@ private fun FastScroller(letters: List<Char>, active: Char?, current: Char?, mod
         verticalArrangement = Arrangement.SpaceEvenly,
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
+        val fx = LocalFx.current
+        val motion = MaterialTheme.motionScheme
         for (c in letters) {
             val on = c == active
-            val motion = MaterialTheme.motionScheme
-            val grow by animateFloatAsState(if (on) 1.35f else 1f, motion.fastSpatialSpec(), label = "letter")
-            val letterBg by animateColorAsState(if (on) cs.primary else Color.Transparent, motion.fastEffectsSpec(), label = "letterBg")
+            val grow = if (fx.reducedAnim) 1f else animateFloatAsState(if (on) 1.35f else 1f, motion.fastSpatialSpec(), label = "letter").value
+            val letterBg = when {
+                fx.minimalAnim -> if (on) cs.primary else Color.Transparent
+                fx.lightAnim -> animateColorAsState(if (on) cs.primary else Color.Transparent, androidx.compose.animation.core.tween(100), label = "letterBg").value
+                else -> animateColorAsState(if (on) cs.primary else Color.Transparent, motion.fastEffectsSpec(), label = "letterBg").value
+            }
             Box(
                 // Букв может быть больше, чем помещается по 24dp (латиница и кириллица): строки сжимаются
                 Modifier.weight(1f, fill = false).widthIn(max = 24.dp).heightIn(max = 24.dp).aspectRatio(1f, matchHeightConstraintsFirst = true)
-                    .graphicsLayer { scaleX = grow; scaleY = grow; translationX = (grow - 1f) * -32.dp.toPx() }
+                    .then(if (fx.reducedAnim) Modifier else Modifier.graphicsLayer { scaleX = grow; scaleY = grow; translationX = (grow - 1f) * -32.dp.toPx() })
                     .clip(CircleShape).background(letterBg),
                 contentAlignment = Alignment.Center,
             ) {

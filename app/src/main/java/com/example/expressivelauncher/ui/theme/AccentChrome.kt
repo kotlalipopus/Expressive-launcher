@@ -109,3 +109,51 @@ fun accentInk(lightBackground: Boolean): Color {
         Color(Hct.from(seed.hue, if (lightBackground) c else c * 0.7, if (lightBackground) 25.0 else 88.0).toInt())
     }
 }
+
+/**
+ * Акцентные цвета для кнопок и интерактивных элементов в теме Liquid Glass.
+ * Поверхности, карточки и стекло остаются чистыми нейтральными (как в iOS 26), а выбранный цвет
+ * (динамический из обоев или свой) красит только кнопки, переключатели, ползунки и акцентные иконки.
+ */
+@Immutable
+class GlassAccentColors(
+    /** Основная кнопка (Добавить виджет, Применить, Готово), активная дорожка слайдера. */
+    val button: Color,
+    /** Подпись и иконка поверх [button]. */
+    val onButton: Color,
+    /** Включённая дорожка переключателя (сохраняет контраст под белым стеклянным бегунком). */
+    val switchTrack: Color,
+    /** Акцентная иконка, курсор, галочка или подпись на нейтральном фоне/стекле. */
+    val tint: Color,
+    /** Мягкая тонированная подложка под значок пункта или выбранную строку. */
+    val softBg: Color,
+)
+
+@Composable
+fun glassAccentColors(): GlassAccentColors {
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.surface.luminance() < 0.5f
+    val primary = cs.primary
+    return remember(primary, dark) { glassAccentColorsFor(primary, dark) }
+}
+
+fun glassAccentColorsFor(primary: Color, dark: Boolean): GlassAccentColors {
+    val seed = Hct.fromInt(primary.toArgb())
+    val hue = seed.hue
+    val mono = seed.chroma < 10.0
+    if (mono) {
+        val button = if (dark) Color(0xFFD6D6DC) else Color(0xFF2C2C30)
+        val onButton = if (dark) Color(0xFF141418) else Color.White
+        val switchTrack = if (dark) Color(0xFF7C7C84) else Color(0xFF48484E)
+        val tint = if (dark) Color(0xFFE5E5EA) else Color(0xFF2C2C30)
+        val softBg = if (dark) Color(0xFF2C2C30) else Color(0xFFEBEBF0)
+        return GlassAccentColors(button, onButton, switchTrack, tint, softBg)
+    }
+    val btnChroma = seed.chroma.coerceIn(36.0, if (dark) 66.0 else 72.0)
+    val button = Color(Hct.from(hue, btnChroma, if (dark) 54.0 else 48.0).toInt())
+    val onButton = if (button.luminance() > 0.48f) Color(0xFF141418) else Color.White
+    val switchTrack = Color(Hct.from(hue, btnChroma, if (dark) 52.0 else 48.0).toInt())
+    val tint = Color(Hct.from(hue, seed.chroma.coerceIn(32.0, if (dark) 62.0 else 68.0), if (dark) 74.0 else 42.0).toInt())
+    val softBg = Color(Hct.from(hue, (seed.chroma * 0.45).coerceAtMost(if (dark) 26.0 else 28.0), if (dark) 22.0 else 94.0).toInt())
+    return GlassAccentColors(button, onButton, switchTrack, tint, softBg)
+}

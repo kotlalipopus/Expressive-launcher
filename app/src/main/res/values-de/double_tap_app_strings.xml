@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="double_tap_open_app">App öffnen</string>
+    <string name="double_tap_choose_app">App auswählen</string>
+    <string name="double_tap_app_hint">Wähle die App, die beim Doppeltippen auf eine freie Stelle des Startbildschirms geöffnet wird. Bedienungshilfen sind nicht erforderlich.</string>
+    <string name="double_tap_app_not_selected">Keine App ausgewählt</string>
+    <string name="double_tap_no_apps">Keine passenden Apps</string>
+    <string name="double_tap_app_unavailable">Die App für Doppeltippen ist nicht verfügbar. Wähle eine andere unter „Gesten“.</string>
+</resources>

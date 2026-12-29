@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -79,12 +80,13 @@ fun IconShape.polygon(): RoundedPolygon = when (this) {
     IconShape.PILL -> MaterialShapes.Pill
     IconShape.PUFFY -> MaterialShapes.Puffy
     IconShape.CONTINUOUS -> ContinuousSquircle
+    IconShape.IOS -> RoundedPolygon(
+        vertices = com.example.expressivelauncher.ui.components.IosIconShape.morphVertices(),
+        centerX = 0.5f, centerY = 0.5f,
+    )
 }
 
-/**
- * Маска значков iOS: скруглённый квадрат с непрерывной кривизной (сглаживание углов), а не дуги окружности.
- * Радиус ≈ 22 % стороны, как у значков iPhone.
- */
+/** Прежняя непрерывная форма для сохранённых профилей. */
 val ContinuousSquircle: RoundedPolygon by lazy {
     RoundedPolygon.rectangle(width = 2f, height = 2f, rounding = CornerRounding(0.47f, smoothing = 0.62f)).normalized()
 }
@@ -109,6 +111,12 @@ object ShapeMorphs {
     /** Значок под пальцем: любая фигура мягко перетекает в круг, а круг — в скруглённый квадрат. */
     fun press(shape: IconShape): Morph = presses.getOrPut(shape) {
         Morph(polygon(shape), if (shape == IconShape.CIRCLE) squircle else MaterialShapes.Circle)
+    }
+
+    fun clear() {
+        polygons.clear()
+        windows.clear()
+        presses.clear()
     }
 }
 
@@ -233,6 +241,8 @@ class LaunchPortal(private val scope: CoroutineScope) {
     var specs: LaunchSpecs = defaultSpecs()
     var animStyle: LaunchAnimStyle = LaunchAnimStyle.EXPRESSIVE
     var cornerPreset: LaunchCornerPreset = LaunchCornerPreset.DEFAULT
+    /** Облегчённый режим (энергосбережение): аппаратный drawRoundRect вместо капли/морфинга контуров. */
+    var lightMode: Boolean = false
 
     /** The real icon takes over as the returning window reaches its cell. */
     fun iconAlpha(itemId: String): Float {
@@ -524,6 +534,21 @@ fun launchSpecs(
     style: LaunchAnimStyle = LaunchAnimStyle.EXPRESSIVE,
 ): LaunchSpecs {
     val k = if (slow) DEBUG_SLOW_FACTOR else 1f
+    if (fx.lightAnim) {
+        // Плавная кривая без пружинного перелёта: порог запуска LAUNCH_AT (0.94) достигается
+        // примерно на 215 мс (~13 плавных кадров на 60 Гц), поэтому раскрытие и сворачивание хорошо видны
+        val openMs = (285f * k / fx.speed.coerceAtLeast(0.5f)).toInt().coerceIn(150, 1500)
+        val closeMs = (310f * closeScale * k / fx.speed.coerceAtLeast(0.5f)).toInt().coerceIn(160, 1600)
+        val awayMs = (160f * k / fx.speed.coerceAtLeast(0.5f)).toInt().coerceIn(90, 700)
+        val openEase = androidx.compose.animation.core.CubicBezierEasing(0.32f, 0f, 0.22f, 1f)
+        val closeEase = androidx.compose.animation.core.CubicBezierEasing(0.25f, 0.1f, 0.25f, 1f)
+        return LaunchSpecs(
+            open = androidx.compose.animation.core.tween(openMs, easing = openEase),
+            close = androidx.compose.animation.core.tween(closeMs, easing = closeEase),
+            away = androidx.compose.animation.core.tween(awayMs, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            slow = k / fx.speed,
+        )
+    }
     val speed2 = fx.speed * fx.speed / (k * k)
     val openDamp = when (style) {
         // Expressive: упругий пружинный отскок Material 3
@@ -576,6 +601,13 @@ const val RECEDE_SCALE = 0.08f
 /** Сетка уходит под окно: растворяется и чуть уменьшается. Только свойства слоя, без relayout. */
 fun Modifier.launchRecede(portal: LaunchPortal, scaleBy: Float = RECEDE_SCALE): Modifier = graphicsLayer {
     val d = portal.desktopProgress()
+    if (d <= 0f) {
+        scaleX = 1f
+        scaleY = 1f
+        alpha = 1f
+        compositingStrategy = CompositingStrategy.Auto
+        return@graphicsLayer
+    }
     val s = 1f - scaleBy * d
     scaleX = s
     scaleY = s
@@ -583,13 +615,35 @@ fun Modifier.launchRecede(portal: LaunchPortal, scaleBy: Float = RECEDE_SCALE): 
     compositingStrategy = CompositingStrategy.ModulateAlpha
 }
 
+private const val LAUNCH_DIM_BLUR_STEPS = 8
+private val launchDimBlurCache = arrayOfNulls<BlurEffect>(LAUNCH_DIM_BLUR_STEPS + 1)
+private var launchDimBlurDensity = -1f
+
+private fun cachedLaunchDimBlur(level: Int, maxRadiusPx: Float, density: Float): BlurEffect? {
+    if (level <= 0) return null
+    if (launchDimBlurDensity != density) {
+        launchDimBlurCache.fill(null)
+        launchDimBlurDensity = density
+    }
+    return launchDimBlurCache[level] ?: run {
+        val radius = maxRadiusPx * level / LAUNCH_DIM_BLUR_STEPS
+        BlurEffect(radius, radius, TileMode.Decal).also { launchDimBlurCache[level] = it }
+    }
+}
+
 /** Док затемняется и размывается, обои вокруг остаются видны. [blur] — размытие внутри окна доступно. */
-fun Modifier.launchDim(portal: LaunchPortal, blur: Boolean): Modifier = this
+fun Modifier.launchDim(portal: LaunchPortal, blur: Boolean, light: Boolean = false): Modifier = if (light) {
+    this.graphicsLayer {
+        val d = portal.desktopProgress()
+        alpha = 1f - 0.35f * d
+        compositingStrategy = if (d > 0f) CompositingStrategy.ModulateAlpha else CompositingStrategy.Auto
+    }
+} else this
     .graphicsLayer {
         val d = portal.desktopProgress()
         alpha = 1f - 0.4f * d
-        val radius = if (blur) 10.dp.toPx() * d else 0f
-        renderEffect = if (radius > 0.5f) BlurEffect(radius, radius, TileMode.Decal) else null
+        val level = if (blur && d > 0.05f) (d * LAUNCH_DIM_BLUR_STEPS).toInt().coerceIn(1, LAUNCH_DIM_BLUR_STEPS) else 0
+        renderEffect = cachedLaunchDimBlur(level, 10.dp.toPx(), density)
         // Отдельный слой нужен только во время перехода: затемнение ложится лишь на нарисованные пиксели дока
         compositingStrategy = if (d > 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto
     }
@@ -871,77 +925,89 @@ private fun DrawScope.drawFlight(
     // Содержимое значка перетекает в «содержимое приложения»: цвет значка → поверхность, на которую ляжет окно
     val container = lerp(accent, f.endColor ?: surface, smooth(0.2f, 0.8f, m))
     if (containerAlpha > 0f) {
-        t.path.rewind()
         val minSide = min(w, h)
-        val base = minSide * ShapeMorphs.WINDOW_CORNER
-        val useIosDroplet = style == LaunchAnimStyle.IOS && !f.tile && iosSuction > 0.025f && tSquare > 0.02f
-        if (useIosDroplet) {
-            val r = if (customRatio >= 0f) {
-                val customR = minSide * customRatio
-                lerpF(lerpF(base, customR, smooth(0f, 0.16f, tSquare)), cornerPx, smooth(0.84f, 1f, tSquare))
-            } else {
-                lerpF(base, cornerPx, smooth(0f, 1f, tSquare)) + minSide * 0.11f * iosSuction
-            }
-            buildIos26DropletPath(
-                path = t.path,
-                left = left,
-                top = top,
-                right = right,
-                bottom = bottom,
-                anchorCx = cx,
-                anchorCy = cy,
-                screenW = size.width,
-                screenH = size.height,
-                suction = iosSuction,
-                cornerR = r,
-                customCornerRatio = customRatio,
+        if (portal.lightMode) {
+            // Облегчённый путь: прямой аппаратный drawRoundRect без капли Безье, морфинга вершин и наклона
+            val startR = if (f.tile) f.tileCornerPx else minSide * ShapeMorphs.WINDOW_CORNER
+            val r = lerpF(startR, cornerPx, smooth(0f, 1f, tSquare)).coerceIn(0f, minSide * 0.5f)
+            drawRoundRect(
+                color = container,
+                topLeft = Offset(left, top),
+                size = Size(w, h),
+                cornerRadius = CornerRadius(r, r),
+                alpha = containerAlpha,
             )
-        } else if (customRatio >= 0f) {
-            val customR = minSide * customRatio
-            val startR = if (f.tile) f.tileCornerPx else base
-            val inMid = lerpF(startR, customR, smooth(0f, 0.18f, tSquare))
-            val r = lerpF(inMid, cornerPx, smooth(0.82f, 1f, tSquare)).coerceIn(0f, minSide * 0.5f)
-            t.path.addRoundRect(left, top, right, bottom, r, r, AndroidPath.Direction.CW)
-        } else if (f.tile) {
-            val rx = if (tSquare < MORPH_END) {
-                lerpF(f.tileCornerPx, base, smooth(0f, 1f, tSquare / MORPH_END))
-            } else {
-                lerpF(base, cornerPx, smooth(0f, 1f, (tSquare - MORPH_END) / (1f - MORPH_END)))
-            }
-            t.path.addRoundRect(left, top, right, bottom, rx, rx, AndroidPath.Direction.CW)
-        } else if (style == LaunchAnimStyle.ONE_UI) {
-            // One UI: ярко выраженная кругло-овальная капсула, которая держится до 65% пути
-            val midOval = minSide * 0.49f
-            val r = if (tSquare < 0.22f) {
-                lerpF(base, midOval, smooth(0f, 0.22f, tSquare))
-            } else if (tSquare < 0.65f) {
-                midOval
-            } else {
-                val tail = ((tSquare - 0.65f) / 0.35f).coerceIn(0f, 1f).pow(1.6f)
-                lerpF(midOval, cornerPx, tail)
-            }.coerceIn(0f, minSide * 0.5f)
-            t.path.addRoundRect(left, top, right, bottom, r, r, AndroidPath.Direction.CW)
-        } else if (tSquare < (if (style == LaunchAnimStyle.EXPRESSIVE) 0.34f else MORPH_END)) {
-            val morphLim = if (style == LaunchAnimStyle.EXPRESSIVE) 0.34f else MORPH_END
-            f.morph.toPath(smooth(0f, 1f, tSquare / morphLim), t.path)
-            t.matrix.reset()
-            t.matrix.setScale(w, h)
-            t.matrix.postTranslate(left, top)
-            t.path.transform(t.matrix)
         } else {
-            val morphLim = if (style == LaunchAnimStyle.EXPRESSIVE) 0.34f else MORPH_END
-            val k = smooth(0f, 1f, (tSquare - morphLim) / (1f - morphLim))
-            val rx = lerpF(w * ShapeMorphs.WINDOW_CORNER, cornerPx, k).coerceIn(0f, minSide * 0.5f)
-            val ry = lerpF(h * ShapeMorphs.WINDOW_CORNER, cornerPx, k).coerceIn(0f, minSide * 0.5f)
-            t.path.addRoundRect(left, top, right, bottom, rx, ry, AndroidPath.Direction.CW)
-        }
-        withTransform({
-            if (abs(tiltDeg) > 0.05f) {
-                rotate(degrees = tiltDeg, pivot = Offset((left + right) * 0.5f, (top + bottom) * 0.5f))
+            t.path.rewind()
+            val base = minSide * ShapeMorphs.WINDOW_CORNER
+            val useIosDroplet = style == LaunchAnimStyle.IOS && !f.tile && iosSuction > 0.025f && tSquare > 0.02f
+            if (useIosDroplet) {
+                val r = if (customRatio >= 0f) {
+                    val customR = minSide * customRatio
+                    lerpF(lerpF(base, customR, smooth(0f, 0.16f, tSquare)), cornerPx, smooth(0.84f, 1f, tSquare))
+                } else {
+                    lerpF(base, cornerPx, smooth(0f, 1f, tSquare)) + minSide * 0.11f * iosSuction
+                }
+                buildIos26DropletPath(
+                    path = t.path,
+                    left = left,
+                    top = top,
+                    right = right,
+                    bottom = bottom,
+                    anchorCx = cx,
+                    anchorCy = cy,
+                    screenW = size.width,
+                    screenH = size.height,
+                    suction = iosSuction,
+                    cornerR = r,
+                    customCornerRatio = customRatio,
+                )
+            } else if (customRatio >= 0f) {
+                val customR = minSide * customRatio
+                val startR = if (f.tile) f.tileCornerPx else base
+                val inMid = lerpF(startR, customR, smooth(0f, 0.18f, tSquare))
+                val r = lerpF(inMid, cornerPx, smooth(0.82f, 1f, tSquare)).coerceIn(0f, minSide * 0.5f)
+                t.path.addRoundRect(left, top, right, bottom, r, r, AndroidPath.Direction.CW)
+            } else if (f.tile) {
+                val rx = if (tSquare < MORPH_END) {
+                    lerpF(f.tileCornerPx, base, smooth(0f, 1f, tSquare / MORPH_END))
+                } else {
+                    lerpF(base, cornerPx, smooth(0f, 1f, (tSquare - MORPH_END) / (1f - MORPH_END)))
+                }
+                t.path.addRoundRect(left, top, right, bottom, rx, rx, AndroidPath.Direction.CW)
+            } else if (style == LaunchAnimStyle.ONE_UI) {
+                // One UI: ярко выраженная кругло-овальная капсула, которая держится до 65% пути
+                val midOval = minSide * 0.49f
+                val r = if (tSquare < 0.22f) {
+                    lerpF(base, midOval, smooth(0f, 0.22f, tSquare))
+                } else if (tSquare < 0.65f) {
+                    midOval
+                } else {
+                    val tail = ((tSquare - 0.65f) / 0.35f).coerceIn(0f, 1f).pow(1.6f)
+                    lerpF(midOval, cornerPx, tail)
+                }.coerceIn(0f, minSide * 0.5f)
+                t.path.addRoundRect(left, top, right, bottom, r, r, AndroidPath.Direction.CW)
+            } else if (tSquare < (if (style == LaunchAnimStyle.EXPRESSIVE) 0.34f else MORPH_END)) {
+                val morphLim = if (style == LaunchAnimStyle.EXPRESSIVE) 0.34f else MORPH_END
+                f.morph.toPath(smooth(0f, 1f, tSquare / morphLim), t.path)
+                t.matrix.reset()
+                t.matrix.setScale(w, h)
+                t.matrix.postTranslate(left, top)
+                t.path.transform(t.matrix)
+            } else {
+                val morphLim = if (style == LaunchAnimStyle.EXPRESSIVE) 0.34f else MORPH_END
+                val k = smooth(0f, 1f, (tSquare - morphLim) / (1f - morphLim))
+                val rx = lerpF(w * ShapeMorphs.WINDOW_CORNER, cornerPx, k).coerceIn(0f, minSide * 0.5f)
+                val ry = lerpF(h * ShapeMorphs.WINDOW_CORNER, cornerPx, k).coerceIn(0f, minSide * 0.5f)
+                t.path.addRoundRect(left, top, right, bottom, rx, ry, AndroidPath.Direction.CW)
             }
-        }) {
-            drawPath(t.composePath, container, alpha = containerAlpha)
-
+            withTransform({
+                if (abs(tiltDeg) > 0.05f) {
+                    rotate(degrees = tiltDeg, pivot = Offset((left + right) * 0.5f, (top + bottom) * 0.5f))
+                }
+            }) {
+                drawPath(t.composePath, container, alpha = containerAlpha)
+            }
         }
     }
 

@@ -22,6 +22,8 @@ internal data class AiSnapshot(
     val appStyles: Map<String, AppStyle?> = emptyMap(),
     val plugins: List<DesktopPlugin>? = null,
     val addedWidgetIds: List<Int> = emptyList(),
+    val tabletConfig: com.example.expressivelauncher.data.TabletConfig? = null,
+    val adaptiveMotion: Boolean? = null,
 )
 
 internal class AiUndoManager {
@@ -69,6 +71,13 @@ internal class AiUndoManager {
                 store.setEnabled(p.id, p.enabled)
                 store.setInteractive(p.id, p.interactive)
             }
+        }
+        if (snap.tabletConfig != null) {
+            com.example.expressivelauncher.data.TabletPrefs.init(context)
+            com.example.expressivelauncher.data.TabletPrefs.update { snap.tabletConfig }
+        }
+        if (snap.adaptiveMotion != null) {
+            com.example.expressivelauncher.ui.motion.AdaptiveMotion.setEnabled(context, snap.adaptiveMotion)
         }
     }
 

@@ -1,7 +1,6 @@
 package com.example.expressivelauncher.ui.components
 
-import android.graphics.ComposeShader
-import android.graphics.PorterDuff
+import android.graphics.LinearGradient
 import android.graphics.RadialGradient
 import android.graphics.Shader
 import kotlin.math.min
@@ -13,26 +12,45 @@ import kotlin.math.min
 object Specular {
     private fun white(alpha: Float): Int = android.graphics.Color.argb((alpha.coerceIn(0f, 1f) * 255f).toInt(), 255, 255, 255)
 
-    /**
-     * Шейдер для обводки ≈1 dp: тонкая полупрозрачная линия [rim] по всему краю и спекулярные блики
-     * ТОЛЬКО на углах — яркий у верхнего-левого, слабее у нижнего-правого. К серединам сторон блики гаснут:
-     * радиус блика — меньшая сторона, поэтому у длинной панели середина стороны остаётся тонкой линией.
+    // 42M: двухпиксельный внутренний край при экспорте 2.5×.
+    const val edgeDp = 0.8f
+
+    /** Направленный свет от верхнего левого угла и более слабое встречное отражение.
+     * Градиент зависит от нормированных координат: у широкой панели свет не уходит в центр.
      */
+    fun panelRim(w: Float, h: Float, strength: Float): Shader =
+        cornerRim(w, h, strength, rim = 0.06f)
+
     fun cornerRim(w: Float, h: Float, strength: Float, rim: Float): Shader {
-        val s = strength.coerceIn(0f, 1.5f)
-        // Блик занимает только угол: около половины короткой стороны, дальше остаётся едва заметная линия
-        val reach = min(w, h) * 0.55f
-        val topLeft = RadialGradient(
-            0f, 0f, reach,
-            intArrayOf(white(1f * s), white(0.5f * s), white(0.12f * s), white(rim)),
-            floatArrayOf(0f, 0.25f, 0.6f, 1f), Shader.TileMode.CLAMP,
+        val x = 0.5f / w.coerceAtLeast(1f)
+        val y = 0.5f / h.coerceAtLeast(1f)
+        val lengthSquared = x * x + y * y
+        val gain = strength.coerceIn(0f, 1.5f)
+        val levels = floatArrayOf(1f, 0.79f, maxOf(0.48f, rim), rim, rim, maxOf(0.28f, rim), 0.56f, 0.85f)
+        return LinearGradient(
+            0f, 0f, x / lengthSquared, y / lengthSquared,
+            IntArray(levels.size) { white(levels[it] * gain) },
+            floatArrayOf(0f, 0.12f, 0.32f, 0.46f, 0.54f, 0.68f, 0.88f, 1f),
+            Shader.TileMode.CLAMP,
         )
-        val bottomRight = RadialGradient(
-            w, h, reach * 0.8f,
-            intArrayOf(white(0.6f * s), white(0.25f * s), white(0f)),
-            floatArrayOf(0f, 0.3f, 1f), Shader.TileMode.CLAMP,
+    }
+
+    // Keep a faint return light on the far edge. The two opposite corners
+    // catch the brightest reflections, regardless of the underlying artwork.
+    fun colorEdge(w: Float, h: Float, strength: Float): Shader = LinearGradient(
+        0f, 0f, w, h,
+        intArrayOf(white(0.94f * strength), white(0.52f * strength), white(0.27f * strength),
+            white(0.11f * strength), white(0.17f * strength), white(0.40f * strength), white(0.72f * strength)),
+        floatArrayOf(0f, 0.13f, 0.31f, 0.5f, 0.69f, 0.88f, 1f), Shader.TileMode.CLAMP,
+    )
+
+    fun bevel(w: Float, h: Float, strength: Float): Shader {
+        val shade = android.graphics.Color.argb((strength * 104f).toInt().coerceIn(0, 255), 20, 32, 58)
+        return LinearGradient(
+            0f, 0f, w * 0.44f, h * 1.19f,
+            intArrayOf(white(strength), white(strength * 0.52f), shade, shade, white(strength * 0.64f)),
+            floatArrayOf(0f, 0.25f, 0.46f, 0.72f, 1f), Shader.TileMode.CLAMP,
         )
-        return ComposeShader(topLeft, bottomRight, PorterDuff.Mode.ADD)
     }
 
     /** Едва заметное внутреннее свечение у верхнего-левого угла: стекло «ловит» свет, а не просто обведено. */

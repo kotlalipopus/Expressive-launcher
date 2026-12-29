@@ -21,8 +21,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
@@ -33,9 +34,12 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathOperation
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.DrawScope
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
@@ -61,10 +65,9 @@ import com.example.expressivelauncher.ui.components.HapticGroup
 import com.example.expressivelauncher.ui.components.HapticKind
 import com.example.expressivelauncher.ui.theme.accentColors
 import com.materialkolor.hct.Hct
-import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.sin
@@ -350,7 +353,12 @@ fun MascotCharacter(
     }
 
     val haptics = LocalHaptics.current
-    val scope = rememberCoroutineScope()
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val lite = fx.lite || fx.reducedAnim
+    // В облегчённом режиме оставляем редкое естественное моргание (раз в 5–8 с), чтобы маскот оставался живым
+    val animateBlink = animateIdle && !fx.minimalAnim
+    val animateLife = animateIdle && !lite
+    val latestOnPoke by rememberUpdatedState(onPoke)
 
     // В компактной кнопке персонаж ВСЕГДА держит ровную аккуратную позу — никаких искривлений!
     val effectiveEmotion = if (compact) {
@@ -370,27 +378,33 @@ fun MascotCharacter(
 
     // --- Локальная жизнь (моргание, взгляд, зевота, жесты) ---
     val blinkAnim = remember { Animatable(0f) }
-    val yawnAnim = remember { Animatable(0f) }
+    val idleYawnAnim = remember { Animatable(0f) }
+    val gestureYawnAnim = remember { Animatable(0f) }
     var idleGazeX by remember { mutableFloatStateOf(0f) }
     var idleGazeY by remember { mutableFloatStateOf(0f) }
     val pokeSquish = remember { Animatable(0f) }
+    var pokeSequence by remember { mutableIntStateOf(0) }
     val gestureOffset = remember { Animatable(0f) }
     val gestureRotate = remember { Animatable(0f) }
     val winkAnim = remember { Animatable(0f) }
 
-    // Естественное моргание (в компактной кнопке редкое, без лишних кадров)
-    LaunchedEffect(animateIdle, compact, activity) {
-        if (!animateIdle) {
-            blinkAnim.snapTo(0f)
+    // Естественное моргание (в минимальном режиме отключено; в облегчённом — редкое, 5–8 с)
+    LaunchedEffect(animateBlink, fx.lightAnim) {
+        if (!animateBlink) {
+            blinkAnim.animateTo(0f, tween(115, easing = FastOutSlowInEasing))
             return@LaunchedEffect
         }
         val rng = Random(System.nanoTime())
         while (true) {
-            val waitMs = if (compact) rng.nextLong(6000L, 11000L) else rng.nextLong(3000L, 5800L)
+            val waitMs = when {
+                compact -> rng.nextLong(6000L, 11000L)
+                fx.lightAnim -> rng.nextLong(5000L, 8500L)
+                else -> rng.nextLong(3000L, 5800L)
+            }
             delay(waitMs)
             blinkAnim.animateTo(1f, tween(80, easing = FastOutSlowInEasing))
             blinkAnim.animateTo(0f, tween(115, easing = FastOutSlowInEasing))
-            if (!compact && rng.nextFloat() < 0.20f) {
+            if (!compact && !fx.lightAnim && rng.nextFloat() < 0.20f) {
                 delay(110)
                 blinkAnim.animateTo(1f, tween(70))
                 blinkAnim.animateTo(0f, tween(105))
@@ -398,14 +412,14 @@ fun MascotCharacter(
         }
     }
 
-    // Осмотр и зевота в открытом состоянии при ожидании / прослушивании (чтобы маскот всегда жил)
-    LaunchedEffect(animateIdle, compact, activity, isTyping) {
-        val canLookAround = animateIdle && !compact && !isTyping &&
+    // Осмотр и зевота в открытом состоянии при ожидании / прослушивании (в энергосбережении отключены)
+    LaunchedEffect(animateLife, compact, activity, isTyping) {
+        val canLookAround = animateLife && !compact && !isTyping &&
             (activity == MascotActivity.IDLE || activity == MascotActivity.LISTENING)
         if (!canLookAround) {
             idleGazeX = 0f
             idleGazeY = 0f
-            if (yawnAnim.value > 0f) yawnAnim.animateTo(0f, tween(180))
+            if (idleYawnAnim.value > 0f) idleYawnAnim.animateTo(0f, tween(180))
             return@LaunchedEffect
         }
         val rng = Random(System.nanoTime() xor 0x5A3CL)
@@ -414,13 +428,9 @@ fun MascotCharacter(
             delay(rng.nextLong(3400L, 5800L))
             idleTicks++
             if (activity == MascotActivity.IDLE && idleTicks >= 4 && rng.nextFloat() < 0.30f) {
-                try {
-                    yawnAnim.animateTo(1f, tween(400, easing = FastOutSlowInEasing))
-                    delay(440)
-                    yawnAnim.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessLow))
-                } finally {
-                    withContext(NonCancellable) { yawnAnim.snapTo(0f) }
-                }
+                idleYawnAnim.animateTo(1f, tween(400, easing = FastOutSlowInEasing))
+                delay(440)
+                idleYawnAnim.animateTo(0f, spring(Spring.DampingRatioNoBouncy, Spring.StiffnessLow))
                 idleTicks = 0
             } else {
                 val range = if (activity == MascotActivity.LISTENING) 0.55f else 1.0f
@@ -433,20 +443,33 @@ fun MascotCharacter(
         }
     }
 
-    // Жесты от ИИ — с гарантированным возвратом в 0 при прерывании (никаких «залипших» наклонов!)
-    LaunchedEffect(expression.seq, expression.gesture, activity, compact) {
-        if (compact) {
-            gestureOffset.snapTo(0f)
-            gestureRotate.snapTo(0f)
-            winkAnim.snapTo(0f)
-            return@LaunchedEffect
+    // Поза продолжает двигаться от текущего кадра, даже если пришла новая эмоция.
+    val g = when {
+        activity == MascotActivity.SUCCESS && expression.gesture == MascotGesture.NONE -> MascotGesture.CELEBRATE
+        activity == MascotActivity.ERROR && expression.gesture == MascotGesture.NONE -> MascotGesture.SHAKE
+        else -> expression.gesture
+    }
+    LaunchedEffect(expression.seq, g) {
+        val wrappedAngle = KumoMotion.neutralTurn(gestureRotate.value)
+        if (kotlin.math.abs(wrappedAngle - gestureRotate.value) > 180f) {
+            // Отображение углов периодично: 355° и −5° выглядят одинаково.
+            gestureRotate.snapTo(wrappedAngle)
         }
-        val g = when {
-            activity == MascotActivity.SUCCESS && expression.gesture == MascotGesture.NONE -> MascotGesture.CELEBRATE
-            activity == MascotActivity.ERROR && expression.gesture == MascotGesture.NONE -> MascotGesture.SHAKE
-            else -> expression.gesture
-        }
-        try {
+        coroutineScope {
+            if (g != MascotGesture.NOD && g != MascotGesture.BOUNCE && g != MascotGesture.CELEBRATE && gestureOffset.value != 0f) {
+                launch { gestureOffset.animateTo(0f, spring(0.85f, 380f)) }
+            }
+            if (g != MascotGesture.SHAKE && g != MascotGesture.CELEBRATE && g != MascotGesture.SPIN &&
+                g != MascotGesture.SHIVER && g != MascotGesture.TILT && gestureRotate.value != 0f
+            ) {
+                launch { gestureRotate.animateTo(0f, spring(0.85f, 380f)) }
+            }
+            if (g != MascotGesture.WINK && winkAnim.value != 0f) {
+                launch { winkAnim.animateTo(0f, tween(120)) }
+            }
+            if (g != MascotGesture.YAWN && gestureYawnAnim.value != 0f) {
+                launch { gestureYawnAnim.animateTo(0f, tween(180)) }
+            }
             when (g) {
                 MascotGesture.NOD -> {
                     gestureOffset.animateTo(7f, tween(105, easing = FastOutSlowInEasing))
@@ -470,7 +493,6 @@ fun MascotCharacter(
                     }
                 }
                 MascotGesture.SPIN -> {
-                    gestureRotate.snapTo(0f)
                     gestureRotate.animateTo(360f, tween(520, easing = FastOutSlowInEasing))
                     gestureRotate.snapTo(0f)
                 }
@@ -481,9 +503,9 @@ fun MascotCharacter(
                     gestureRotate.animateTo(0f, tween(90))
                 }
                 MascotGesture.YAWN -> {
-                    yawnAnim.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
+                    gestureYawnAnim.animateTo(1f, tween(360, easing = FastOutSlowInEasing))
                     delay(380)
-                    yawnAnim.animateTo(0f, spring(0.82f, 280f))
+                    gestureYawnAnim.animateTo(0f, spring(0.82f, 280f))
                 }
                 MascotGesture.TILT -> {
                     gestureRotate.animateTo(-11f, spring(0.78f, 340f))
@@ -495,23 +517,19 @@ fun MascotCharacter(
                     delay(220)
                     winkAnim.animateTo(0f, tween(120, easing = FastOutSlowInEasing))
                 }
-                MascotGesture.NONE -> {
-                    if (gestureOffset.value != 0f) gestureOffset.animateTo(0f, spring(0.85f, 380f))
-                    if (gestureRotate.value != 0f) gestureRotate.animateTo(0f, spring(0.85f, 380f))
-                    if (winkAnim.value != 0f) winkAnim.animateTo(0f, tween(120))
-                }
-            }
-        } finally {
-            withContext(NonCancellable) {
-                gestureOffset.snapTo(0f)
-                gestureRotate.snapTo(0f)
-                winkAnim.snapTo(0f)
+                MascotGesture.NONE -> Unit
             }
         }
     }
 
-    // Непрерывная фаза жизни — читается ТОЛЬКО внутри Canvas (0 рекомпозиций в секунду!)
-    val phaseState = if (!compact) {
+    LaunchedEffect(pokeSequence) {
+        if (pokeSequence == 0) return@LaunchedEffect
+        pokeSquish.animateTo(1f, tween(80, easing = FastOutSlowInEasing))
+        pokeSquish.animateTo(0f, spring(0.78f, 330f))
+    }
+
+    // Непрерывная фаза жизни — в энергосбережении не запускаем бесконечный 60fps-цикл!
+    val phaseState = if (!compact && !lite) {
         val inf = rememberInfiniteTransition(label = "mascotLife")
         inf.animateFloat(
             initialValue = 0f,
@@ -522,18 +540,18 @@ fun MascotCharacter(
     } else null
 
     val lifeAmpState = animateFloatAsState(
-        targetValue = if (!compact && animateIdle) 1f else 0f,
-        animationSpec = tween(320),
+        targetValue = if (!compact && animateLife) 1f else 0f,
+        animationSpec = tween(if (lite) 100 else 320),
         label = "lifeAmp",
     )
     val thinkAmpState = animateFloatAsState(
-        targetValue = if (!compact && activity == MascotActivity.THINKING) 1f else 0f,
-        animationSpec = tween(260),
+        targetValue = if (!compact && !lite && activity == MascotActivity.THINKING) 1f else 0f,
+        animationSpec = tween(if (lite) 100 else 260),
         label = "thinkAmp",
     )
     val speakAmpState = animateFloatAsState(
-        targetValue = if (!compact && activity == MascotActivity.SPEAKING) 1f else 0f,
-        animationSpec = tween(220),
+        targetValue = if (!compact && !lite && activity == MascotActivity.SPEAKING) 1f else 0f,
+        animationSpec = tween(if (lite) 100 else 220),
         label = "speakAmp",
     )
 
@@ -545,28 +563,34 @@ fun MascotCharacter(
         pose.morphShape == 3 -> -pose.morphWeight.coerceIn(0f, 0.55f)
         else -> 0f
     }
-    val springSpec = remember { spring<Float>(dampingRatio = 0.78f, stiffness = 310f) }
-    val smoothVoiceState = animateFloatAsState(voiceLevel.coerceIn(0f, 1f), spring(0.84f, 150f), label = "voice")
-    val animSpikinessState = animateFloatAsState(baseSpikiness, spring(0.80f, 260f), label = "spiky")
-    val animScaleXState = animateFloatAsState(pose.scaleX, springSpec, label = "sx")
-    val animScaleYState = animateFloatAsState(pose.scaleY, springSpec, label = "sy")
-    val animTiltState = animateFloatAsState(pose.bodyTiltDeg, springSpec, label = "tilt")
-    val animLeftEyeSXState = animateFloatAsState(pose.leftEyeScaleX, springSpec, label = "lex")
-    val animLeftEyeSYState = animateFloatAsState(pose.leftEyeScaleY, springSpec, label = "ley")
-    val animRightEyeSXState = animateFloatAsState(pose.rightEyeScaleX, springSpec, label = "rex")
-    val animRightEyeSYState = animateFloatAsState(pose.rightEyeScaleY, springSpec, label = "rey")
-    val animLeftTiltState = animateFloatAsState(pose.leftEyeTiltDeg, springSpec, label = "ltilt")
-    val animRightTiltState = animateFloatAsState(pose.rightEyeTiltDeg, springSpec, label = "rtilt")
-    val animLeftUpperLidState = animateFloatAsState(pose.leftUpperLid, springSpec, label = "lul")
-    val animRightUpperLidState = animateFloatAsState(pose.rightUpperLid, springSpec, label = "rul")
-    val animLidAngleState = animateFloatAsState(pose.upperLidAngleDeg, springSpec, label = "la")
-    val animLowerSmileState = animateFloatAsState(pose.lowerSmileLid, springSpec, label = "lsl")
-    val animBlushState = animateFloatAsState(pose.blushAlpha, tween(260), label = "blush")
+    val poseSpec: androidx.compose.animation.core.AnimationSpec<Float> = remember(fx.animLevel) {
+        when {
+            fx.minimalAnim -> tween(70)
+            fx.lightAnim -> tween(130, easing = FastOutSlowInEasing)
+            else -> spring(dampingRatio = 0.78f, stiffness = 310f)
+        }
+    }
+    val smoothVoiceState = animateFloatAsState(voiceLevel.coerceIn(0f, 1f), if (lite) tween(90) else spring(0.84f, 150f), label = "voice")
+    val animSpikinessState = animateFloatAsState(baseSpikiness, if (lite) tween(110) else spring(0.80f, 260f), label = "spiky")
+    val animScaleXState = animateFloatAsState(pose.scaleX, poseSpec, label = "sx")
+    val animScaleYState = animateFloatAsState(pose.scaleY, poseSpec, label = "sy")
+    val animTiltState = animateFloatAsState(pose.bodyTiltDeg, poseSpec, label = "tilt")
+    val animLeftEyeSXState = animateFloatAsState(pose.leftEyeScaleX, poseSpec, label = "lex")
+    val animLeftEyeSYState = animateFloatAsState(pose.leftEyeScaleY, poseSpec, label = "ley")
+    val animRightEyeSXState = animateFloatAsState(pose.rightEyeScaleX, poseSpec, label = "rex")
+    val animRightEyeSYState = animateFloatAsState(pose.rightEyeScaleY, poseSpec, label = "rey")
+    val animLeftTiltState = animateFloatAsState(pose.leftEyeTiltDeg, poseSpec, label = "ltilt")
+    val animRightTiltState = animateFloatAsState(pose.rightEyeTiltDeg, poseSpec, label = "rtilt")
+    val animLeftUpperLidState = animateFloatAsState(pose.leftUpperLid, poseSpec, label = "lul")
+    val animRightUpperLidState = animateFloatAsState(pose.rightUpperLid, poseSpec, label = "rul")
+    val animLidAngleState = animateFloatAsState(pose.upperLidAngleDeg, poseSpec, label = "la")
+    val animBlushState = animateFloatAsState(pose.blushAlpha, tween(if (lite) 100 else 260), label = "blush")
     val animSparkleState = animateFloatAsState(
         if (!compact && activity == MascotActivity.SUCCESS) 0.85f else if (compact) 0f else pose.sparkleAlpha,
-        tween(240),
+        tween(if (lite) 100 else 240),
         label = "sparkle",
     )
+    val animHeartState = animateFloatAsState(if (compact) 0f else pose.heartAlpha, tween(if (lite) 100 else 260), label = "hearts")
 
     val targetGaze = when {
         compact -> Offset.Zero
@@ -582,8 +606,8 @@ fun MascotCharacter(
             MascotGaze.CENTER, MascotGaze.USER -> Offset(idleGazeX, idleGazeY)
         }
     }
-    val animGazeXState = animateFloatAsState(targetGaze.x, spring(0.82f, 320f), label = "gx")
-    val animGazeYState = animateFloatAsState(targetGaze.y, spring(0.82f, 320f), label = "gy")
+    val animGazeXState = animateFloatAsState(targetGaze.x, if (lite) tween(100) else spring(0.82f, 320f), label = "gx")
+    val animGazeYState = animateFloatAsState(targetGaze.y, if (lite) tween(100) else spring(0.82f, 320f), label = "gy")
 
     // Кэшированные пути (перестраиваются только при смене spikiness/размера — 0 лишних toPath() в покое!)
     val pathCache = remember {
@@ -604,16 +628,11 @@ fun MascotCharacter(
     val tapMod = if (onPoke != null) {
         Modifier.pointerInput(Unit) {
             detectTapGestures {
-                haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
-                scope.launch {
-                    try {
-                        pokeSquish.animateTo(1f, tween(80, easing = FastOutSlowInEasing))
-                        pokeSquish.animateTo(0f, spring(0.58f, 380f))
-                    } finally {
-                        withContext(NonCancellable) { pokeSquish.snapTo(0f) }
-                    }
+                latestOnPoke?.let { poke ->
+                    haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                    pokeSequence++
+                    poke()
                 }
-                onPoke()
             }
         }
     } else Modifier
@@ -651,24 +670,27 @@ fun MascotCharacter(
         val animLeftUpperLid = animLeftUpperLidState.value
         val animRightUpperLid = animRightUpperLidState.value
         val animLidAngle = animLidAngleState.value
-        val animLowerSmile = animLowerSmileState.value
         val animBlush = animBlushState.value
         val animSparkle = animSparkleState.value
-        val animGazeX = animGazeXState.value + sin(phase * 1.5f) * 0.45f * thinkAmp
+        val animHeart = animHeartState.value
+        val animGazeX = animGazeXState.value + KumoMotion.thinkingGaze(phase) * thinkAmp
         val animGazeY = animGazeYState.value
 
         val breath = sin(phase) * pose.breathAmp * lifeAmp
         val speakPulse = sin(phase * 4f) * 0.036f * speakAmp
         val listenBoost = if (!compact && activity == MascotActivity.LISTENING) smoothVoice * 0.13f else 0f
-        val yawn = if (compact) 0f else yawnAnim.value
+        val yawn = if (compact) 0f else maxOf(idleYawnAnim.value, gestureYawnAnim.value)
         val squish = if (compact) 0f else pokeSquish.value
 
         val sx = if (compact) 1f else (animScaleX + breath + speakPulse + listenBoost + squish * 0.12f - yawn * 0.05f).coerceIn(0.80f, 1.28f)
         val sy = if (compact) 1f else (animScaleY - breath * 0.65f + speakPulse * 0.75f + listenBoost - squish * 0.12f + yawn * 0.09f).coerceIn(0.80f, 1.28f)
         val tremorX = if (!compact && pose.tremor > 0.01f) sin(phase * 16f) * minDim * 0.012f * pose.tremor else 0f
-        val thinkRot = sin(phase * 1.2f) * 10f * thinkAmp
-        val speakTilt = sin(phase * 2.2f) * 3.8f * speakAmp
-        val totalRot = if (compact) 0f else animTilt + gestureRotate.value + thinkRot + speakTilt
+        val thinkRot = KumoMotion.thinkingTilt(phase) * thinkAmp
+        val speakTilt = KumoMotion.speakingTilt(phase) * speakAmp
+        val ambientTilt = animTilt + thinkRot + speakTilt
+        val gestureAngle = gestureRotate.value
+        val totalRot = if (compact) 0f else ambientTilt + gestureAngle
+        val echoTilt = ambientTilt + KumoMotion.echoGestureTilt(gestureAngle)
         val dy = if (compact) 0f else gestureOffset.value * (minDim / 106f) + sin(phase - 0.8f) * minDim * 0.014f * lifeAmp
 
         val effectiveSpikiness = (animSpikiness + sin(phase * 2f) * 0.32f * thinkAmp).coerceIn(-1f, 1f)
@@ -697,7 +719,7 @@ fun MascotCharacter(
             }
             pathCache.mainPath = android.graphics.Path(pathCache.androidPath).asComposePath().apply { transform(pathCache.matrix) }
 
-            if (!compact) {
+            if (!compact && !lite) {
                 pathCache.androidPath.reset()
                 when {
                     kotlin.math.abs(effectiveSpikiness) <= 0.01f -> MascotShapes.star11Soft.toPath(pathCache.androidPath)
@@ -711,8 +733,8 @@ fun MascotCharacter(
         val mainPath = pathCache.mainPath ?: return@Canvas
         val softPath = pathCache.softPath ?: mainPath
 
-        // Node 23 (Rectangle 29) из Untitle3d.figcraft: мягкое тёмное свечение под маскотом
-        if (!compact) {
+        // Node 23 (Rectangle 29) из Untitle3d.figcraft: мягкое тёмное свечение под маскотом (пропускаем в энергосбережении)
+        if (!compact && !lite) {
             val haloR = minDim * 0.78f
             drawCircle(
                 brush = Brush.radialGradient(
@@ -730,7 +752,7 @@ fun MascotCharacter(
         translate(left = tremorX, top = dy) {
             rotate(degrees = totalRot, pivot = Offset(cx, cy)) {
                 scale(scaleX = sx, scaleY = sy, pivot = Offset(cx, cy)) {
-                    if (!compact) {
+                    if (!compact && !lite) {
                         val echo3Scale = 1.128f + smoothVoice * 0.22f + speakPulse * 0.6f
                         val echo2Scale = 1.042f + smoothVoice * 0.12f + speakPulse * 0.35f
                         val echoBrush = Brush.linearGradient(
@@ -741,7 +763,7 @@ fun MascotCharacter(
                         scale(scale = 1.06f, pivot = Offset(cx, cy)) {
                             drawPath(path = softPath, color = Color.Black.copy(alpha = 0.16f))
                         }
-                        rotate(degrees = -totalRot * 0.20f + sin(phase) * 2.0f * lifeAmp, pivot = Offset(cx, cy)) {
+                        rotate(degrees = -echoTilt * 0.20f + sin(phase) * 2.0f * lifeAmp, pivot = Offset(cx, cy)) {
                             scale(scale = echo3Scale, pivot = Offset(cx, cy)) {
                                 drawPath(
                                     path = softPath,
@@ -750,7 +772,7 @@ fun MascotCharacter(
                                 )
                             }
                         }
-                        rotate(degrees = -totalRot * 0.10f - sin(phase) * 1.4f * lifeAmp, pivot = Offset(cx, cy)) {
+                        rotate(degrees = -echoTilt * 0.10f - sin(phase) * 1.4f * lifeAmp, pivot = Offset(cx, cy)) {
                             scale(scale = echo2Scale, pivot = Offset(cx, cy)) {
                                 drawPath(
                                     path = mainPath,
@@ -770,20 +792,40 @@ fun MascotCharacter(
                     drawPath(path = mainPath, brush = bodyBrush)
 
                     if (!compact && animBlush > 0.02f) {
-                        val blushRx = baseRadius * 0.13f
-                        val blushRy = baseRadius * 0.07f
+                        // Мягкий радиальный румянец на щёчках без резких овальных краёв
+                        val blushR = baseRadius * 0.19f
                         val gx = animGazeX * baseRadius * 0.14f
                         val gy = animGazeY * baseRadius * 0.12f
-                        drawOval(
-                            color = palette.blush.copy(alpha = animBlush * 0.42f),
-                            topLeft = Offset(cx - baseRadius * 0.50f - blushRx + gx, cy + baseRadius * 0.03f - blushRy + gy),
-                            size = Size(blushRx * 2f, blushRy * 2f),
-                        )
-                        drawOval(
-                            color = palette.blush.copy(alpha = animBlush * 0.42f),
-                            topLeft = Offset(cx + baseRadius * 0.14f - blushRx + gx, cy + baseRadius * 0.09f - blushRy + gy),
-                            size = Size(blushRx * 2f, blushRy * 2f),
-                        )
+                        val ba = (animBlush * 0.34f).coerceIn(0f, 0.36f)
+                        val leftCheek = Offset(cx - baseRadius * 0.49f + gx, cy + baseRadius * 0.06f + gy)
+                        val rightCheek = Offset(cx + baseRadius * 0.14f + gx, cy + baseRadius * 0.11f + gy)
+                        if (lite) {
+                            drawCircle(palette.blush.copy(alpha = ba * 0.6f), radius = blushR * 0.65f, center = leftCheek)
+                            drawCircle(palette.blush.copy(alpha = ba * 0.6f), radius = blushR * 0.65f, center = rightCheek)
+                        } else {
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to palette.blush.copy(alpha = ba),
+                                    0.55f to palette.blush.copy(alpha = ba * 0.32f),
+                                    1.0f to Color.Transparent,
+                                    center = leftCheek,
+                                    radius = blushR,
+                                ),
+                                radius = blushR,
+                                center = leftCheek,
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    0.0f to palette.blush.copy(alpha = ba),
+                                    0.55f to palette.blush.copy(alpha = ba * 0.32f),
+                                    1.0f to Color.Transparent,
+                                    center = rightCheek,
+                                    radius = blushR,
+                                ),
+                                radius = blushR,
+                                center = rightCheek,
+                            )
+                        }
                     }
 
                     // Глаза 1:1 по Untitle3d.figcraft (Nodes 31 & 32): +8°, верхняя левая четверть
@@ -812,9 +854,7 @@ fun MascotCharacter(
                         blink = leftClosed,
                         upperLid = if (compact) 0f else animLeftUpperLid,
                         upperLidAngleDeg = animLidAngle,
-                        lowerSmileLid = if (compact) 0f else animLowerSmile,
                         eyeColor = palette.eye,
-                        lidBrush = bodyBrush,
                         compact = compact,
                     )
                     drawExpressiveEye(
@@ -825,9 +865,7 @@ fun MascotCharacter(
                         blink = rightClosed,
                         upperLid = if (compact) 0f else animRightUpperLid,
                         upperLidAngleDeg = -animLidAngle,
-                        lowerSmileLid = if (compact) 0f else animLowerSmile,
                         eyeColor = palette.eye,
-                        lidBrush = bodyBrush,
                         compact = compact,
                     )
                 }
@@ -838,7 +876,7 @@ fun MascotCharacter(
                 val angles = floatArrayOf(-0.65f, -2.45f, 0.42f)
                 for (i in angles.indices) {
                     val a = angles[i] + sin(phase + i * 1.7f) * 0.12f
-                    val pulse = 0.55f + 0.45f * sin(phase * 2.5f + i * 2.1f)
+                    val pulse = KumoMotion.sparklePulse(phase, i)
                     val sxPos = cx + cos(a) * sparkR
                     val syPos = cy + sin(a) * sparkR
                     val starSize = minDim * (0.042f + 0.018f * pulse)
@@ -846,6 +884,22 @@ fun MascotCharacter(
                         center = Offset(sxPos, syPos),
                         radius = starSize,
                         color = palette.sparkle.copy(alpha = animSparkle * 0.85f * pulse),
+                    )
+                }
+            }
+
+            if (!compact && animHeart > 0.05f) {
+                val heartR = baseRadius * 1.14f
+                val hAngles = floatArrayOf(-0.92f, -2.28f)
+                for (i in hAngles.indices) {
+                    val a = hAngles[i] + sin(phase + i * 2.1f) * 0.10f
+                    val pulse = 0.72f + 0.28f * sin(phase * 2f + i * 1.6f)
+                    val hx = cx + cos(a) * heartR
+                    val hy = cy + sin(a) * heartR - sin(phase + i) * minDim * 0.02f
+                    drawMiniHeart(
+                        center = Offset(hx, hy),
+                        size = minDim * (0.068f + 0.016f * pulse),
+                        color = palette.blush.copy(alpha = animHeart * 0.88f * pulse),
                     )
                 }
             }
@@ -861,19 +915,17 @@ private fun DrawScope.drawExpressiveEye(
     blink: Float,
     upperLid: Float,
     upperLidAngleDeg: Float,
-    lowerSmileLid: Float,
     eyeColor: Color,
-    lidBrush: Brush,
     compact: Boolean,
 ) {
-    val openness = (1f - blink * 0.88f).coerceIn(0.12f, 1f)
-    val ew = baseW * (1f + blink * 0.12f)
-    val eh = (baseH * openness).coerceAtLeast(ew * 0.28f)
-    val topLeft = Offset(center.x - ew / 2f, center.y - eh / 2f)
-    val corner = CornerRadius(ew / 2f, ew / 2f)
-
     rotate(degrees = tiltDeg, pivot = center) {
-        if (compact || (upperLid <= 0.02f && lowerSmileLid <= 0.02f)) {
+        val openness = (1f - blink * 0.88f).coerceIn(0.12f, 1f)
+        val ew = baseW * (1f + blink * 0.12f)
+        val eh = (baseH * openness).coerceAtLeast(ew * 0.28f)
+        val topLeft = Offset(center.x - ew / 2f, center.y - eh / 2f)
+        val corner = CornerRadius(minOf(ew, eh) / 2f, minOf(ew, eh) / 2f)
+
+        if (compact || upperLid <= 0.02f) {
             drawRoundRect(
                 color = eyeColor,
                 topLeft = topLeft,
@@ -881,6 +933,7 @@ private fun DrawScope.drawExpressiveEye(
                 cornerRadius = corner,
             )
         } else {
+            // Булево вычитание верхнего века (PathOperation.Difference) — 0 артефактов на краях глаз!
             val eyePath = Path().apply {
                 addRoundRect(
                     androidx.compose.ui.geometry.RoundRect(
@@ -889,29 +942,33 @@ private fun DrawScope.drawExpressiveEye(
                     ),
                 )
             }
-            drawPath(eyePath, color = eyeColor)
-            clipPath(eyePath) {
-                if (upperLid > 0.02f) {
-                    val lidH = eh * upperLid.coerceIn(0f, 0.85f)
-                    rotate(degrees = upperLidAngleDeg, pivot = Offset(center.x, topLeft.y + lidH)) {
-                        drawRect(
-                            brush = lidBrush,
-                            topLeft = Offset(topLeft.x - ew, topLeft.y - eh),
-                            size = Size(ew * 3f, eh + lidH),
-                        )
-                    }
-                }
-                if (lowerSmileLid > 0.02f) {
-                    val lift = eh * lowerSmileLid.coerceIn(0f, 0.72f)
-                    drawOval(
-                        brush = lidBrush,
-                        topLeft = Offset(topLeft.x - ew * 0.35f, topLeft.y + eh - lift),
-                        size = Size(ew * 1.7f, eh * 1.15f),
-                    )
-                }
+            val lidH = eh * upperLid.coerceIn(0f, 0.82f)
+            val lidRect = Path().apply {
+                addRect(Rect(Offset(topLeft.x - ew * 1.2f, topLeft.y - eh), Size(ew * 3.4f, eh + lidH)))
             }
+            if (kotlin.math.abs(upperLidAngleDeg) > 0.5f) {
+                val m = Matrix().apply {
+                    translate(center.x, topLeft.y + lidH)
+                    rotateZ(upperLidAngleDeg)
+                    translate(-center.x, -(topLeft.y + lidH))
+                }
+                lidRect.transform(m)
+            }
+            val visibleEye = Path.combine(PathOperation.Difference, eyePath, lidRect)
+            drawPath(visibleEye, color = eyeColor)
         }
     }
+}
+
+private fun DrawScope.drawMiniHeart(center: Offset, size: Float, color: Color) {
+    val s = size * 0.5f
+    val path = Path().apply {
+        moveTo(center.x, center.y + s * 0.92f)
+        cubicTo(center.x - s * 1.25f, center.y + s * 0.18f, center.x - s * 1.12f, center.y - s * 0.92f, center.x, center.y - s * 0.30f)
+        cubicTo(center.x + s * 1.12f, center.y - s * 0.92f, center.x + s * 1.25f, center.y + s * 0.18f, center.x, center.y + s * 0.92f)
+        close()
+    }
+    drawPath(path, color = color)
 }
 
 private fun DrawScope.drawFourPointSparkle(center: Offset, radius: Float, color: Color) {

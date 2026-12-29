@@ -79,6 +79,21 @@ enum class LockUnlockStyle {
 }
 enum class LockShortcut { NONE, FLASHLIGHT, CAMERA, CALCULATOR, CLOCK, SETTINGS }
 
+data class LockAppWidget(val id: Int, val heightDp: Int = 112)
+
+internal fun encodeLockAppWidgets(list: List<LockAppWidget>): String =
+    list.joinToString(",") { "${it.id}:${it.heightDp.coerceIn(64, 280)}" }
+
+internal fun decodeLockAppWidgets(raw: String?): List<LockAppWidget> {
+    if (raw.isNullOrBlank()) return emptyList()
+    return raw.split(',').mapNotNull { token ->
+        val parts = token.trim().split(':')
+        val id = parts.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
+        val h = parts.getOrNull(1)?.toIntOrNull()?.coerceIn(64, 280) ?: 112
+        LockAppWidget(id, h)
+    }
+}
+
 data class LockScreenOptions(
     val enabled: Boolean = false,
     val face: LockClockFace = LockClockFace.LIQUID,
@@ -94,18 +109,20 @@ data class LockScreenOptions(
     val weekInfo: Boolean = false,
     val unlockStyle: LockUnlockStyle = LockUnlockStyle.FINGERPRINT,
     val unlockShape: Boolean = true,
+    val autoAuthOnWake: Boolean = false,
     val fingerprintSize: Float = 1f,
     val fingerprintOffsetY: Float = 0f,
-    val notificationsPosition: Float = 0f,
+    val notificationsPosition: Float = 1f,
     val useAccent: Boolean = false,
     val clockColor: Int = 0, // 0 = automatic, otherwise opaque ARGB
     val clockOpacity: Float = 0.36f,
     val clockBlur: Float = 0f,
     val leftShortcut: LockShortcut = LockShortcut.FLASHLIGHT,
     val rightShortcut: LockShortcut = LockShortcut.CAMERA,
+    val appWidgets: List<LockAppWidget> = emptyList(),
 )
 
-enum class GestureAction { NONE, NOTIFICATIONS, DRAWER, LOCK, SETTINGS, SEARCH, RECENTS, ASSISTANT }
+enum class GestureAction { NONE, NOTIFICATIONS, DRAWER, LOCK, SETTINGS, SEARCH, RECENTS, ASSISTANT, OPEN_APP }
 enum class ClockStyle { BIG, COMPACT, OFF }
 enum class ClockAlign { START, CENTER, END }
 enum class MotionStyle { EXPRESSIVE, STANDARD }
@@ -153,9 +170,22 @@ enum class AppLanguage(val tag: String?) {
 
 
 /** Шрифты интерфейса. Системные семейства берутся с устройства; [CUSTOM] — файл, выбранный пользователем. */
-enum class AppFont(val deviceName: String?) {
-    SYSTEM(null), CONDENSED("sans-serif-condensed"), SERIF("serif"), MONO("monospace"),
-    CASUAL("casual"), CURSIVE("cursive"), CUSTOM(null)
+enum class AppFont(val deviceName: String?, @androidx.annotation.FontRes val resId: Int? = null) {
+    SYSTEM(null),
+    ROUNDED(null, com.example.expressivelauncher.R.font.rounded),
+    INTER(null, com.example.expressivelauncher.R.font.inter),
+    CONDENSED("sans-serif-condensed"),
+    SERIF("serif"),
+    MONO("monospace"),
+    CASUAL("casual"),
+    CURSIVE("cursive"),
+    CUSTOM(null),
+}
+
+fun defaultFontFor(style: LauncherStyle): AppFont = when (style) {
+    LauncherStyle.EXPRESSIVE -> AppFont.ROUNDED
+    LauncherStyle.LITE -> AppFont.SYSTEM
+    LauncherStyle.LIQUID_GLASS -> AppFont.INTER
 }
 
 /** Формы иконок. Имена сопоставляются с MaterialShapes в UI-слое. */
@@ -163,6 +193,7 @@ enum class IconShape {
     CIRCLE, SQUIRCLE, ROUNDED, COOKIE_9, COOKIE_12, CLOVER_4, FLOWER, SUNNY, PENTAGON, GEM, PILL, PUFFY,
     /** Скруглённый квадрат с непрерывной кривизной углов, как маска значков iOS. */
     CONTINUOUS,
+    IOS,
 }
 
 /** Блики на значках темы Liquid Glass. */
@@ -177,6 +208,12 @@ enum class AiCharacterStyle { CLASSIC_BLUE, DYNAMIC }
 /** Где показывать кнопку вызова Кумо на рабочем столе. */
 enum class AiButtonPlacement { SEARCH_BAR, FLOATING_CORNER, PAGE_INDICATOR, HIDDEN }
 
+/** Когда включать режим энергосбережения лаунчера. */
+enum class PowerSaveTrigger { SYSTEM, ALWAYS, OFF }
+
+/** Уровень анимаций в режиме энергосбережения: облегчённые (плавные короткие tween), минимум или без изменений. */
+enum class PowerSaveMotion { LIGHT, MINIMAL, FULL }
+
 /** Провайдер облачного или собственного API для ИИ-ассистента. */
 enum class AiProvider { CLOUDFLARE_FREE, OPENAI_COMPAT, GEMINI, ANTHROPIC }
 
@@ -189,7 +226,15 @@ data class Settings(
     val glassIconStyle: GlassIconStyle = GlassIconStyle.NORMAL,
     val glassIconHighlight: IconHighlight = IconHighlight.CORNERS,
     val glassHighlightStrength: Float = 0.7f,
-    val glassIconShape: IconShape = IconShape.CONTINUOUS, // маска значков в Liquid Glass
+    val glassIconShape: IconShape = IconShape.IOS,
+    // Runtime measurement supplied by the theme, never written to the profile.
+    val glassPhoneIconDp: Float? = null,
+    val glassTablet: Boolean = false,
+    val tabletLayout: Boolean = false,
+    // Старые профили используют общую высоту дока и прежние размеры значков.
+    val glassReferenceLayout: Boolean = false,
+    val glassDockHeight: Int? = null, // null — высота пропорциональна ширине экрана
+    val glassDockAuto: Boolean = true, // Пропорциональное скругление дока в Liquid Glass
     val liteIconShape: IconShape = IconShape.CIRCLE, // маска значков в Material You Lite
     val customWallpaper: Boolean = false,
     val wallpaperBlur: Float = 0f, // размытие своих обоев лаунчера, 0..1
@@ -220,12 +265,20 @@ data class Settings(
     val homeMenuStyle: HomeMenuStyle = HomeMenuStyle.EXPRESSIVE,
     val showWorkTabs: Boolean = true,
     val liteOnPowerSave: Boolean = true,
+    val powerSaveTrigger: PowerSaveTrigger = PowerSaveTrigger.SYSTEM,
+    val powerSaveMotion: PowerSaveMotion = PowerSaveMotion.LIGHT,
+    val powerSaveSimplifyGraphics: Boolean = true,
+    val powerSaveCapRefresh: Boolean = true,
+    val powerSavePauseBackground: Boolean = true,
+    val powerSaveAmoled: Boolean = false,
     val blurStrength: Float = 1f,
     val closeAnimScale: Float = 1f, // во сколько раз длиннее обычного значок возвращается на стол
     val debugSlowLaunch: Boolean = false, // отладка: запуск и закрытие приложений в 5 раз медленнее
     val language: AppLanguage = AppLanguage.SYSTEM,
+    val remoteUiLanguageTag: String? = null,
     // Шрифты
     val font: AppFont = AppFont.SYSTEM,
+    val fontCustomized: Boolean = false,
     val fontScale: Float = 1f,
     val fontWeightShift: Int = 0, // сдвиг жирности в сотнях: -2..3
     val clockFontSame: Boolean = true,
@@ -234,7 +287,11 @@ data class Settings(
     val customFontRev: Int = 0,
     // Иконки
     val iconShape: IconShape = IconShape.COOKIE_9,
+    // Legacy size shared by surfaces that do not yet have a separate override.
     val iconScale: Float = 1f,
+    val homeIconScale: Float? = null,
+    val dockIconScale: Float? = null,
+    val drawerIconScale: Float? = null,
     val themedIcons: Boolean = false,
     val duotoneIcons: Boolean = false, // устарело: объединено с themedIcons, читается только при переносе настроек
     /** Фон тематических значков: 0 — тона палитры, 1 — как док, 2 — как строка поиска, 3 — второстепенный (тема Expressive). */
@@ -242,6 +299,7 @@ data class Settings(
     /** Цвет рисунка тематических значков: -1 — авто (контрастный к фону), 0 — палитра, 1 — как док, 2 — как поиск, 3 — второстепенный. */
     val themedIconFgColors: Int = -1,
     val iconTheme: String = "", // пусто — системные иконки
+    val glassIconTheme: String = iconTheme.ifEmpty { GLASS_ICON_PACK },
     val iconThemeMask: Boolean = false, // обрезать значки темы выбранной формой
     val showHomeLabels: Boolean = true,
     val labelScale: Float = 1f,
@@ -290,6 +348,7 @@ data class Settings(
     val swipeUp: GestureAction = GestureAction.DRAWER,
     val swipeDown: GestureAction = GestureAction.NOTIFICATIONS,
     val doubleTap: GestureAction = GestureAction.LOCK,
+    val doubleTapAppKey: String? = null,
     // Прочее
     val haptics: Boolean = true,
     val hapticLevel: HapticLevel = HapticLevel.MEDIUM,
@@ -312,7 +371,21 @@ data class Settings(
     val aiApiBaseUrl: String = "",
     val aiApiKey: String = "",
     val aiApiModel: String = "",
-)
+    val aiProModel: String = "auto",
+) {
+    val activeIconTheme: String
+        get() = if (style == LauncherStyle.LIQUID_GLASS) glassIconTheme else iconTheme
+
+    val renderedIconTheme: String get() = activeIconTheme
+
+    fun withIconTheme(id: String): Settings = when {
+        style == LauncherStyle.LIQUID_GLASS -> copy(glassIconTheme = id)
+        id == GLASS_ICON_PACK -> this
+        else -> copy(iconTheme = id)
+    }
+}
+
+internal const val GLASS_ICON_PACK = "builtin:ios26"
 
 /** Форма значков выбранной темы: у Liquid Glass и Lite она своя, у Expressive — общая [Settings.iconShape]. */
 fun Settings.iconShapeFor(style: LauncherStyle): IconShape = when (style) {
@@ -322,7 +395,10 @@ fun Settings.iconShapeFor(style: LauncherStyle): IconShape = when (style) {
 }
 
 fun Settings.withIconShape(style: LauncherStyle, shape: IconShape): Settings = when (style) {
-    LauncherStyle.LIQUID_GLASS -> copy(glassIconShape = shape)
+    LauncherStyle.LIQUID_GLASS -> copy(
+        glassIconShape = shape,
+        iconThemeMask = iconThemeMask || (glassIconTheme.isNotEmpty() && glassIconTheme != GLASS_ICON_PACK),
+    )
     LauncherStyle.LITE -> copy(liteIconShape = shape)
     LauncherStyle.EXPRESSIVE -> copy(iconShape = shape)
 }

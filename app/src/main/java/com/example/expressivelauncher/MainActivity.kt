@@ -1,5 +1,10 @@
 package com.example.expressivelauncher
 
+import com.example.expressivelauncher.data.uiString
+
+import com.example.expressivelauncher.data.LauncherUiPacks
+
+import com.example.expressivelauncher.data.TabletPrefs
 import android.app.Activity
 import android.app.WallpaperColors
 import android.app.WallpaperManager
@@ -16,6 +21,7 @@ import android.view.WindowManager
 import androidx.compose.runtime.remember
 import androidx.core.content.ContextCompat
 import com.example.expressivelauncher.data.LockScreenOptions
+import com.example.expressivelauncher.data.readLockDeviceSecure
 import com.example.expressivelauncher.data.Permissions
 import com.example.expressivelauncher.data.AppLanguage
 import com.example.expressivelauncher.ui.Fx
@@ -106,12 +112,16 @@ class MainActivity : ComponentActivity(), HomeActions {
     private var overSurface = false
     private var pendingIconApp: AppInfo? = null
     private var colorsListener: WallpaperManager.OnColorsChangedListener? = null
+    private var lastSystemWallpaperId: Int? = null
+    private var wallpaperCheck: kotlinx.coroutines.Job? = null
     private var showSettings by mutableStateOf(false)
+    private var initialSettingsPage by mutableStateOf(com.example.expressivelauncher.ui.settings.SettingsPage.HOME)
     private var showLockScreen by mutableStateOf(false)
+    private var lockDeviceSecure by mutableStateOf(true)
     private var systemColorsTick by mutableIntStateOf(0)
+    private var unlockQueuedThisWake = false
     private var pendingUnlockAnim = false
     private var pendingUnlockAtMs = 0L
-    private var firstStart = true
     private var homeWasVisible = false
     private val keyguard by lazy { getSystemService(android.app.KeyguardManager::class.java) }
     private val displayPower by lazy { getSystemService(PowerManager::class.java) }
@@ -123,25 +133,31 @@ class MainActivity : ComponentActivity(), HomeActions {
             sleepingLock.cancel()
             when (intent?.action) {
                 Intent.ACTION_SCREEN_OFF -> {
+                    unlockQueuedThisWake = false
+                    autoAuthHandler.removeCallbacks(autoAuthRunnable)
+                    autoAuthAttemptedThisWake = false
                     keyguardFallback = false
                     unlockingKeyguard = false
-                    pendingUnlockAnim = true
+                    pendingUnlockAnim = false
                     pendingUnlockAtMs = 0L
                     if (homeWasVisible && usesLauncherLockScreen()) sleepingLock.schedule()
                 }
                 Intent.ACTION_SCREEN_ON -> if (keyguard.isKeyguardLocked) {
-                    pendingUnlockAnim = true
-                    pendingUnlockAtMs = 0L
                     prepareLockScreen()
+                    autoAuthAttemptedThisWake = false
+                    scheduleAutoAuth()
+                } else if (homeWasVisible && !showLockScreen) {
+                    // With no keyguard Android may omit USER_PRESENT entirely.
+                    queueUnlockWave()
                 }
                 Intent.ACTION_USER_PRESENT -> {
                     val wasLock = showLockScreen
+                    // On Pixel the separate task can stop Home before SCREEN_OFF.
+                    // Queue on USER_PRESENT even if Home has not resumed yet.
+                    val unlockedToHome = wasLock || homeWasVisible || LockScreenActivity.isVisible ||
+                        (GestureAccessibilityService.instance != null && vm.settings.value.lockScreen.enabled)
                     closeLockScreen()
-                    if (!wasLock || pendingUnlockAnim) {
-                        pendingUnlockAnim = true
-                        pendingUnlockAtMs = android.os.SystemClock.uptimeMillis()
-                        tryFireUnlockAnim()
-                    }
+                    if (unlockedToHome && !wasLock) queueUnlockWave()
                 }
             }
         }
@@ -173,24 +189,49 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     /** Язык применяем к контексту окна, а не меняем для всего процесса: так работает на всех версиях Android. */
     override fun attachBaseContext(base: Context) {
-        val name = base.getSharedPreferences("settings", MODE_PRIVATE).getString("language", null)
-        val tag = AppLanguage.entries.firstOrNull { it.name == name }?.tag
-        val locale = if (tag != null) Locale.forLanguageTag(tag) else android.content.res.Resources.getSystem().configuration.locales[0]
+        val configured = LauncherUiPacks.configuredContext(base)
+        val locale = configured.resources.configuration.locales[0]
         Locale.setDefault(locale)
-        super.attachBaseContext(
-            if (tag == null) base else base.createConfigurationContext(android.content.res.Configuration().apply { setLocale(locale) })
-        )
+        super.attachBaseContext(configured)
     }
 
     override fun setLanguage(language: AppLanguage) {
-        if (vm.settings.value.language == language) return
-        vm.updateSettings { it.copy(language = language) }
+        val previous = vm.settings.value
+        if (previous.language == language && previous.remoteUiLanguageTag == null) return
+        vm.updateSettings { it.copy(language = language, remoteUiLanguageTag = null) }
+        LauncherUiPacks.activate(this, null)
         reopenSettings = true
         recreate()
     }
 
+    override fun setRemoteLanguage(tag: String) {
+        if (LauncherUiPacks.canonical(tag) != tag || !LauncherUiPacks.activate(this, tag)) return
+        vm.updateSettings {
+            it.copy(
+                language = AppLanguage.entries.firstOrNull { lang -> lang.tag == tag } ?: it.language,
+                remoteUiLanguageTag = tag,
+            )
+        }
+        reopenSettings = true
+        recreate()
+    }
+
+    private fun isPowerSaveActive(s: com.example.expressivelauncher.data.Settings = vm.settings.value): Boolean =
+        when (s.powerSaveTrigger) {
+            com.example.expressivelauncher.data.PowerSaveTrigger.ALWAYS -> true
+            com.example.expressivelauncher.data.PowerSaveTrigger.SYSTEM -> powerSave
+            com.example.expressivelauncher.data.PowerSaveTrigger.OFF -> false
+        }
+
     private fun readPowerSave() {
-        powerSave = getSystemService(PowerManager::class.java).isPowerSaveMode
+        val next = getSystemService(PowerManager::class.java).isPowerSaveMode
+        if (powerSave != next) {
+            powerSave = next
+            requestMaxRefreshRate()
+            applyBlur()
+            if (isPowerSaveActive()) com.example.expressivelauncher.ui.motion.AdaptiveMotion.detach()
+            else if (!isPaused) com.example.expressivelauncher.ui.motion.AdaptiveMotion.attach(this)
+        }
     }
 
     private fun syncSystemColors(forceThemeTick: Boolean = false) {
@@ -198,8 +239,22 @@ class MainActivity : ComponentActivity(), HomeActions {
         if (iconsChanged || forceThemeTick) systemColorsTick++
     }
 
+    /** На планшетах рабочий стол работает и в горизонтальной ориентации; на телефонах остаётся вертикальным. */
+    private fun applyTabletOrientation() {
+        val tablet = TabletPrefs.active(resources.configuration.smallestScreenWidthDp) && TabletPrefs.config.rotate
+        val wanted = if (tablet) android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_USER else android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        if (requestedOrientation != wanted) requestedOrientation = wanted
+    }
+
+    /** Горячие клавиши планшетного режима (Meta+A, Ctrl+Пробел, Alt+Tab и другие). */
+    override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
+        if (com.example.expressivelauncher.ui.tablet.TabletHotkeys.handle(event)) return true
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        applyTabletOrientation()
         syncSystemColors(forceThemeTick = true)
         applySystemBars()
     }
@@ -218,11 +273,11 @@ class MainActivity : ComponentActivity(), HomeActions {
             val json = withContext(Dispatchers.IO) {
                 runCatching { contentResolver.openInputStream(uri)?.use { it.readBytes().decodeToString() } }.getOrNull()
             }
-            val before = vm.settings.value.language
+            val before = vm.settings.value.let { it.language to it.remoteUiLanguageTag }
             val ok = json != null && vm.importLayout(json)
             toast(if (ok) R.string.import_settings_done else R.string.backup_failed)
             // Язык применяется к окну при создании: после восстановления другого языка окно пересоздаём
-            if (ok && vm.settings.value.language != before) { reopenSettings = true; recreate() }
+            if (ok && vm.settings.value.let { it.language to it.remoteUiLanguageTag } != before) { reopenSettings = true; recreate() }
         }
     }
 
@@ -230,7 +285,7 @@ class MainActivity : ComponentActivity(), HomeActions {
         if (uri != null) lifecycleScope.launch {
             val name = withContext(Dispatchers.IO) { installFont(uri) }
             if (name != null) {
-                vm.updateSettings { it.copy(font = AppFont.CUSTOM, customFontName = name, customFontRev = it.customFontRev + 1) }
+                vm.updateSettings { it.copy(font = AppFont.CUSTOM, fontCustomized = true, customFontName = name, customFontRev = it.customFontRev + 1) }
             } else toast(R.string.font_failed)
         }
     }
@@ -257,7 +312,7 @@ class MainActivity : ComponentActivity(), HomeActions {
         if (uri != null) lifecycleScope.launch {
             val theme = withContext(Dispatchers.IO) { vm.repo.themes.importZip(uri) }
             if (theme != null) {
-                vm.updateSettings { it.copy(iconTheme = theme.id) }
+                vm.updateSettings { it.withIconTheme(theme.id) }
                 toast(R.string.icon_theme_imported)
             } else toast(R.string.icon_theme_failed)
         }
@@ -299,9 +354,16 @@ class MainActivity : ComponentActivity(), HomeActions {
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
         )
         super.onCreate(savedInstanceState)
+        TabletPrefs.init(this)
+        com.example.expressivelauncher.ui.motion.AdaptiveMotion.init(this)
+        com.example.expressivelauncher.data.PluginPerf.init(this)
+        com.example.expressivelauncher.ui.components.CustomWallpaper.active =
+            vm.settings.value.customWallpaper && com.example.expressivelauncher.ui.components.CustomWallpaper.hasFile(this)
+        applyTabletOrientation()
         val initialLockOn = usesLauncherLockScreen()
         setShowWhenLocked(initialLockOn)
         if (initialLockOn && displayPower.isInteractive && keyguard.isKeyguardLocked) {
+            lockDeviceSecure = readLockDeviceSecure(this)
             showLockScreen = true
         }
         ContextCompat.registerReceiver(this, lockReceiver, IntentFilter().apply {
@@ -315,29 +377,83 @@ class MainActivity : ComponentActivity(), HomeActions {
         applyActivityTransitions(vm.settings.value.ignoreSystemAnimSpeed)
         requestMaxRefreshRate()
         watchWallpaperColors()
+        if (Build.VERSION.SDK_INT >= 33) {
+            lifecycleScope.launch(Dispatchers.Default) {
+                kotlinx.coroutines.delay(350)
+                com.example.expressivelauncher.ui.components.warmLiquidShader()
+                com.example.expressivelauncher.ui.home.warmWidgetShader()
+            }
+        }
         if (reopenSettings) { reopenSettings = false; showSettings = true }
         if (intent?.action == Intent.ACTION_ASSIST) {
             closeSettings()
             assistSignal++
         }
         if (com.example.expressivelauncher.data.CrashLog.takeUnseen(this)) {
-            com.example.expressivelauncher.ui.components.LauncherToast.show(getString(R.string.crash_restarted))
+            com.example.expressivelauncher.ui.components.LauncherToast.show(uiString(R.string.crash_restarted))
         }
         receivePinnedWidget(intent)
         setContent {
             val raw by vm.settings.collectAsState()
+            val powerSaveActive = isPowerSaveActive(raw)
+            val effectiveRaw = if (powerSaveActive && raw.powerSaveAmoled) raw.copy(amoled = true) else raw
             val effectiveAnimatorsOn = animatorsOn || raw.ignoreSystemAnimSpeed
             // Тема перекрывает то, что противоречит её характеру; весь интерфейс читает уже итоговые настройки
             val spec = com.example.expressivelauncher.ui.theme.LauncherThemes.of(raw.style)
-            val settings = remember(raw, spec, effectiveAnimatorsOn) { spec.effective(raw, effectiveAnimatorsOn) }
-            val lite = spec.lite || (powerSave && raw.liteOnPowerSave)
-            val fx = remember(lite, settings.animSpeed, settings.animBounce, settings.blurBackground, effectiveAnimatorsOn) {
+            val config = androidx.compose.ui.platform.LocalConfiguration.current
+            val tablet = TabletPrefs.active(config.smallestScreenWidthDp)
+            val phoneSide = com.example.expressivelauncher.data.glassPhoneSide(
+                config.screenWidthDp, spec.glass, tablet, raw.glassReferenceLayout,
+            )
+            val settings = remember(effectiveRaw, spec, effectiveAnimatorsOn, phoneSide, tablet) {
+                val themed = spec.effective(effectiveRaw, effectiveAnimatorsOn)
+                themed.copy(
+                    glassPhoneIconDp = phoneSide,
+                    glassTablet = spec.glass && tablet,
+                    tabletLayout = tablet,
+                )
+            }
+            // Адаптивная плавность: при просадках кадров сначала отключается размытие, потом вся тяжёлая графика
+            androidx.compose.runtime.LaunchedEffect(TabletPrefs.config.mode, TabletPrefs.config.rotate,
+                androidx.compose.ui.platform.LocalConfiguration.current.smallestScreenWidthDp) {
+                applyTabletOrientation()
+            }
+            androidx.compose.runtime.LaunchedEffect(
+                powerSaveActive, raw.powerSaveCapRefresh, raw.powerSaveSimplifyGraphics,
+            ) {
+                requestMaxRefreshRate()
+                applyBlur()
+                if (powerSaveActive) com.example.expressivelauncher.ui.motion.AdaptiveMotion.detach()
+                else if (!isPaused) com.example.expressivelauncher.ui.motion.AdaptiveMotion.attach(this@MainActivity)
+            }
+            val motionLevel = com.example.expressivelauncher.ui.motion.AdaptiveMotion.level
+            val adaptiveOn = com.example.expressivelauncher.ui.motion.AdaptiveMotion.enabled
+            val lite = spec.lite || (powerSaveActive && raw.powerSaveSimplifyGraphics) ||
+                (adaptiveOn && motionLevel == com.example.expressivelauncher.ui.motion.MotionLevel.Minimal)
+            val reducedBlur = adaptiveOn && motionLevel != com.example.expressivelauncher.ui.motion.MotionLevel.Full
+            val animLevel = when {
+                !effectiveAnimatorsOn -> com.example.expressivelauncher.data.PowerSaveMotion.MINIMAL
+                powerSaveActive -> raw.powerSaveMotion
+                adaptiveOn && motionLevel == com.example.expressivelauncher.ui.motion.MotionLevel.Minimal ->
+                    com.example.expressivelauncher.data.PowerSaveMotion.LIGHT
+                else -> com.example.expressivelauncher.data.PowerSaveMotion.FULL
+            }
+            val pauseBg = powerSaveActive && raw.powerSavePauseBackground
+            val fx = remember(lite, reducedBlur, powerSaveActive, powerSave, animLevel, pauseBg, settings.animSpeed, settings.animBounce, settings.blurBackground, effectiveAnimatorsOn) {
                 Fx(
                     lite = lite,
-                    blur = settings.blurBackground && !lite,
-                    // «Убрать анимации»: пружины становятся почти мгновенными (если не включён обход системной скорости)
-                    speed = settings.animSpeed * (if (lite) 1.35f else 1f) * (if (effectiveAnimatorsOn) 1f else 4f),
-                    bounce = if (lite) 0f else settings.animBounce,
+                    blur = settings.blurBackground && !lite && !reducedBlur,
+                    // Облегчённый режим: честная скорость без отскока пружины; «Минимум» / «Убрать анимации» — ускоренно
+                    speed = settings.animSpeed * when (animLevel) {
+                        com.example.expressivelauncher.data.PowerSaveMotion.MINIMAL -> 1.5f
+                        com.example.expressivelauncher.data.PowerSaveMotion.LIGHT -> 1f
+                        com.example.expressivelauncher.data.PowerSaveMotion.FULL -> 1f
+                    } * (if (effectiveAnimatorsOn) 1f else 4f),
+                    bounce = if (animLevel != com.example.expressivelauncher.data.PowerSaveMotion.FULL) 0f else settings.animBounce,
+                    powerSave = powerSaveActive,
+                    systemPowerSave = powerSave,
+                    animLevel = animLevel,
+                    pauseBackground = pauseBg,
                 )
             }
             val fade = com.example.expressivelauncher.ui.theme.rememberThemeFade()
@@ -366,7 +482,7 @@ class MainActivity : ComponentActivity(), HomeActions {
                 }
             }
             val customReady = customOn && customImage != null
-            com.example.expressivelauncher.ui.components.CustomWallpaper.parallaxOn = settings.wallpaperParallax
+            com.example.expressivelauncher.ui.components.CustomWallpaper.parallaxOn = settings.wallpaperParallax && !lite
             androidx.compose.runtime.LaunchedEffect(settings.wallpaperBlur) {
                 // Ползунок двигают — пересобираем картинку, когда он остановился
                 kotlinx.coroutines.delay(250)
@@ -383,20 +499,36 @@ class MainActivity : ComponentActivity(), HomeActions {
                     applySystemBars()
                 }
             }
-            val homeAlpha by androidx.compose.animation.core.animateFloatAsState(if (overGlass) 0f else 1f, label = "homeUnderGlass")
-            val blurOnboarding = spec.glass && onboarding
+            val homeAlphaState = if (lite) {
+                androidx.compose.runtime.rememberUpdatedState(if (overGlass) 0f else 1f)
+            } else {
+                androidx.compose.animation.core.animateFloatAsState(
+                    targetValue = if (overGlass) 0f else 1f,
+                    animationSpec = when {
+                        fx.minimalAnim -> androidx.compose.animation.core.tween(80)
+                        fx.lightAnim -> androidx.compose.animation.core.tween(150)
+                        else -> androidx.compose.animation.core.spring()
+                    },
+                    label = "homeUnderGlass",
+                )
+            }
+            val blurOnboarding = spec.glass && onboarding && fx.blur
             androidx.compose.runtime.LaunchedEffect(blurOnboarding, settings.blurStrength) {
                 overlayBlurDp = if (blurOnboarding) (48f * settings.blurStrength).toInt().coerceIn(8, 96) else 0
                 applyBlur()
             }
-            // Настоящее жидкое стекло (Android 13+) — только когда лаунчер сам рисует обои: пикселей живых обоев у него нет
-            val glassLib = spec.glass && customReady && Build.VERSION.SDK_INT >= 33
-            val wallLiquid = io.github.fletchmckee.liquid.rememberLiquidState()
-            val homeLiquid = io.github.fletchmckee.liquid.rememberLiquidState()
+            // LIQUID_AGSL читает CustomWallpaper.image / WallpaperBlur.frame напрямую без лишнего полноэкранного liquefiable-слоя.
+            val glassScreen = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+            if (spec.glass && !lite && settings.glassIconStyle == com.example.expressivelauncher.data.GlassIconStyle.CLEAR) {
+                androidx.compose.runtime.LaunchedEffect(glassScreen, settings.blurStrength, WallpaperGlass.key, customOn) {
+                    com.example.expressivelauncher.ui.components.WallpaperBlur.ensure(context, glassScreen, settings.blurStrength, needClear = true)
+                }
+            }
             LauncherTheme(settings, fx, spec, systemColorsKey = systemColorsTick) {
                 CompositionLocalProvider(
-                    com.example.expressivelauncher.ui.components.LocalWallLiquid provides (if (glassLib) wallLiquid else null),
-                    com.example.expressivelauncher.ui.components.LocalHomeLiquid provides (if (glassLib) homeLiquid else null),
+                    com.example.expressivelauncher.ui.components.LocalWallLiquid provides null,
+                    com.example.expressivelauncher.ui.components.LocalSharpWall provides null,
+                    com.example.expressivelauncher.ui.components.LocalHomeLiquid provides null,
                     com.example.expressivelauncher.ui.theme.LocalThemeSpec provides spec,
                     com.example.expressivelauncher.ui.theme.LocalThemeFade provides fade,
                     LocalFx provides fx,
@@ -408,48 +540,85 @@ class MainActivity : ComponentActivity(), HomeActions {
                     LocalWallpaperLight provides (if (customReady) customLight else wallpaperLight),
                 ) {
                     Box(Modifier.fillMaxSize().themeFadeSource(fade)) {
-                        if (customOn) com.example.expressivelauncher.ui.components.LauncherWallpaper(
-                            // Под настройками обои не размываются: стекло панелей должно преломлять чёткую картинку,
-                            // а не размытое пятно. Размытие — только под меню приложений
-                            blurred = drawerBlurred,
-                            // Обои — источник пикселей для жидкого стекла (библиотека liquid): их преломляют
-                            // док, поиск, часы, настройки, меню приложений и панели поверх стола
-                            modifier = Modifier.fillMaxSize()
-                                .then(if (glassLib) Modifier.liquefiable(wallLiquid) else Modifier),
-                        )
+                        if (customOn) LiveWallpaper(blurred = { drawerBlurred })
                         // Под настройками — лёгкое затемнение чёткой картинки вместо размытия: заголовки читаются,
                         // а стекло панелей преломляет саму картинку (затемнение не входит в источник стекла)
-                        if (customOn) Box(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - homeAlpha }.then(Modifier.drawBehind { drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.32f)) }))
+                        if (customOn) HomeDimUnderGlass(homeAlphaState)
+                        // HomeScreen leaves composition while locked. Remember the last
+                        // displayed wave outside that branch, including swipe-only unlock.
+                        val shownWake = androidx.compose.runtime.remember { mutableIntStateOf(0) }
                         if (showLockScreen) {
                             com.example.expressivelauncher.ui.home.LauncherLockScreen(
                                 settings.lockScreen,
                                 Modifier.fillMaxSize(),
-                                onUnlock = ::unlockFromLauncher,
+                                deviceSecure = lockDeviceSecure,
+                                isPreview = previewLock,
+                                onUnlock = { unlockFromLauncher() },
+                                onOpenWidget = if (previewLock) null else ::openWidgetAfterUnlock,
                                 authenticating = unlockingKeyguard,
                                 onUpdateOptions = { transform ->
                                     vm.updateSettings { it.copy(lockScreen = transform(it.lockScreen)) }
                                 },
+                                onEditingChange = {
+                                    editingLockScreen = it
+                                    if (it) autoAuthHandler.removeCallbacks(autoAuthRunnable)
+                                },
                             )
                             com.example.expressivelauncher.ui.components.LauncherToastHost()
                         } else {
-                        Box(Modifier.fillMaxSize().graphicsLayer { alpha = homeAlpha }) {
-                            HomeScreen(vm, this@MainActivity, showDesktopPlugin = !showSettings && !onboarding)
+                        Box(
+                            Modifier.fillMaxSize().graphicsLayer {
+                                val a = homeAlphaState.value
+                                alpha = a
+                                compositingStrategy = if (a < 0.999f) {
+                                    androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                } else androidx.compose.ui.graphics.CompositingStrategy.Auto
+                            },
+                        ) {
+                            HomeScreen(vm, this@MainActivity, shownWake, showDesktopPlugin = !showSettings && !onboarding)
                         }
                         AnimatedVisibility(
                             visible = showSettings,
-                            enter = if (spec.glass) {
-                                fadeIn(androidx.compose.animation.core.tween(210)) +
-                                    scaleIn(androidx.compose.animation.core.spring(0.80f, 350f), initialScale = 0.92f) +
-                                    slideInVertically(androidx.compose.animation.core.spring(0.80f, 350f)) { it / 8 }
-                            } else {
-                                fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                                    scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.9f) +
-                                    slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { it / 10 }
+                            enter = when {
+                                fx.minimalAnim -> fadeIn(androidx.compose.animation.core.tween(90))
+                                fx.lightAnim -> fadeIn(androidx.compose.animation.core.tween(150)) +
+                                    scaleIn(
+                                        androidx.compose.animation.core.tween(170, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate),
+                                        initialScale = 0.95f,
+                                    )
+                                spec.glass -> {
+                                    fadeIn(androidx.compose.animation.core.tween(210)) +
+                                        scaleIn(androidx.compose.animation.core.spring(0.80f, 350f), initialScale = 0.92f) +
+                                        slideInVertically(androidx.compose.animation.core.spring(0.80f, 350f)) { it / 8 }
+                                }
+                                else -> {
+                                    fadeIn(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                        scaleIn(MaterialTheme.motionScheme.defaultSpatialSpec(), initialScale = 0.9f) +
+                                        slideInVertically(MaterialTheme.motionScheme.defaultSpatialSpec()) { it / 10 }
+                                }
                             },
-                            exit = fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
-                                scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.94f),
+                            exit = when {
+                                fx.minimalAnim -> fadeOut(androidx.compose.animation.core.tween(70))
+                                fx.lightAnim -> fadeOut(androidx.compose.animation.core.tween(115)) +
+                                    scaleOut(
+                                        androidx.compose.animation.core.tween(130, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedAccelerate),
+                                        targetScale = 0.97f,
+                                    )
+                                else -> fadeOut(MaterialTheme.motionScheme.fastEffectsSpec()) +
+                                    scaleOut(MaterialTheme.motionScheme.fastSpatialSpec(), targetScale = 0.94f)
+                            },
                         ) {
-                            SettingsScreen(vm, this@MainActivity) { closeSettings() }
+                            val remoteRtl = LauncherUiPacks.activeTag?.let {
+                                android.text.TextUtils.getLayoutDirectionFromLocale(Locale.forLanguageTag(it)) == android.view.View.LAYOUT_DIRECTION_RTL
+                            } == true
+                            androidx.compose.runtime.CompositionLocalProvider(
+                                androidx.compose.ui.platform.LocalLayoutDirection provides (
+                                    if (remoteRtl) androidx.compose.ui.unit.LayoutDirection.Rtl
+                                    else androidx.compose.ui.platform.LocalLayoutDirection.current
+                                )
+                            ) {
+                                SettingsScreen(vm, this@MainActivity, initialPage = initialSettingsPage) { closeSettings() }
+                            }
                         }
                         com.example.expressivelauncher.ui.onboarding.OnboardingHost(
                             visible = onboarding,
@@ -461,7 +630,7 @@ class MainActivity : ComponentActivity(), HomeActions {
                         pinWidget?.let { (request, info) ->
                             androidx.compose.material3.AlertDialog(
                                 onDismissRequest = { pinWidget = null },
-                                title = { androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.widget_add_button)) },
+                                title = { androidx.compose.material3.Text(com.example.expressivelauncher.data.stringResource(R.string.widget_add_button)) },
                                 text = {
                                     androidx.compose.material3.Text(runCatching {
                                         info.loadLabel(packageManager)
@@ -472,12 +641,12 @@ class MainActivity : ComponentActivity(), HomeActions {
                                         pinWidget = null
                                         acceptPinnedWidget(request, info)
                                     }) {
-                                        androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.widget_add_button))
+                                        androidx.compose.material3.Text(com.example.expressivelauncher.data.stringResource(R.string.widget_add_button))
                                     }
                                 },
                                 dismissButton = {
                                     androidx.compose.material3.TextButton(onClick = { pinWidget = null }) {
-                                        androidx.compose.material3.Text(androidx.compose.ui.res.stringResource(R.string.cancel))
+                                        androidx.compose.material3.Text(com.example.expressivelauncher.data.stringResource(R.string.cancel))
                                     }
                                 },
                             )
@@ -496,40 +665,43 @@ class MainActivity : ComponentActivity(), HomeActions {
         setShowWhenLocked(lockEnabled)
         // Если экран проснулся заблокированным — всегда показываем наш экран блокировки
         if (lockEnabled && keyguard.isKeyguardLocked) {
+            lockDeviceSecure = readLockDeviceSecure(this)
             previewLock = false
             showLockScreen = true
         }
         vm.widgets.startListening()
+        if (com.example.expressivelauncher.ui.components.WallpaperBlur.consumeNeedsReensure()) {
+            WallpaperGlass.invalidate()
+        }
         readPowerSave()
         ContextCompat.registerReceiver(this, powerReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED)
         if (Build.VERSION.SDK_INT >= 31) {
             crossWindowBlur = windowManager.isCrossWindowBlurEnabled
             windowManager.addCrossWindowBlurEnabledListener(blurListener)
         }
-        if (keyguard.isKeyguardLocked) {
-            pendingUnlockAnim = true
-        } else if (firstStart) {
-            firstStart = false
-            if (!pendingUnlockAnim) wakeSignal++
-        }
     }
 
     override fun onResume() {
         super.onResume()
+        readPowerSave()
+        if (!isPowerSaveActive()) com.example.expressivelauncher.ui.motion.AdaptiveMotion.attach(this)
+        else com.example.expressivelauncher.ui.motion.AdaptiveMotion.detach()
+        applyTabletOrientation()
         homeWasVisible = true
         val lockEnabled = usesLauncherLockScreen()
         setShowWhenLocked(lockEnabled)
         if (lockEnabled && keyguard.isKeyguardLocked) {
+            lockDeviceSecure = readLockDeviceSecure(this)
             previewLock = false
-            pendingUnlockAnim = true
-            pendingUnlockAtMs = 0L
             showLockScreen = true
+            if (displayPower.isInteractive) scheduleAutoAuth()
         } else if (displayPower.isInteractive && !keyguard.isKeyguardLocked && !previewLock) {
             closeLockScreen()
         }
         syncSystemColors()
         // Доступ к обоям и слушателю уведомлений мог обновиться или отвязаться после переустановки
         WallpaperGlass.refreshAccess()
+        checkSystemWallpaper()
         com.example.expressivelauncher.data.BadgeListenerService.ensureBound(this)
         animatorsOn = android.animation.ValueAnimator.areAnimatorsEnabled()
         requestMaxRefreshRate()
@@ -547,6 +719,7 @@ class MainActivity : ComponentActivity(), HomeActions {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             if (displayPower.isInteractive && !keyguard.isKeyguardLocked && !previewLock) closeLockScreen()
+            else if (showLockScreen && !previewLock && displayPower.isInteractive) scheduleAutoAuth(60L)
             applySystemBars()
             tryFireUnlockAnim()
         }
@@ -557,13 +730,17 @@ class MainActivity : ComponentActivity(), HomeActions {
      * (после ухода системного экрана блокировки), иначе большая часть волны успевала пройти за ним.
      */
     private fun tryFireUnlockAnim() {
+        if (LockScreenActivity.takeHomeWave() && !unlockQueuedThisWake && !showSettings && !previewLock) {
+            markUnlockPending()
+        }
         if (!pendingUnlockAnim) return
-        if (pendingUnlockAtMs > 0L && android.os.SystemClock.uptimeMillis() - pendingUnlockAtMs > 3000L) {
+        val age = android.os.SystemClock.uptimeMillis() - pendingUnlockAtMs
+        if (pendingUnlockAtMs <= 0L || age > 1500L) {
             pendingUnlockAnim = false
             pendingUnlockAtMs = 0L
             return
         }
-        if (isPaused || !hasWindowFocus() || !displayPower.isInteractive || keyguard.isKeyguardLocked || showLockScreen) return
+        if (isPaused || !hasWindowFocus() || !displayPower.isInteractive || keyguard.isKeyguardLocked || showLockScreen || showSettings) return
         pendingUnlockAnim = false
         pendingUnlockAtMs = 0L
         wakeSignal++
@@ -576,6 +753,15 @@ class MainActivity : ComponentActivity(), HomeActions {
     private fun requestMaxRefreshRate() {
         runCatching {
             val lp = window.attributes ?: return
+            // В энергосбережении не форсируем 120 Гц, если включено ограничение частоты
+            if (isPowerSaveActive() && vm.settings.value.powerSaveCapRefresh) {
+                lastDisplayModeId = 0
+                if (lp.preferredDisplayModeId != 0) {
+                    lp.preferredDisplayModeId = 0
+                    window.attributes = lp
+                }
+                return
+            }
             if (lastDisplayModeId != 0 && lp.preferredDisplayModeId == lastDisplayModeId) return
             val disp = if (Build.VERSION.SDK_INT >= 30) display else {
                 @Suppress("DEPRECATION")
@@ -611,8 +797,30 @@ class MainActivity : ComponentActivity(), HomeActions {
     }
 
     private var previewLock by mutableStateOf(false)
+    private var editingLockScreen by mutableStateOf(false)
     private var unlockingKeyguard by mutableStateOf(false)
     private var keyguardFallback = false
+    private val autoAuthHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var autoAuthAttemptedThisWake = false
+    private val autoAuthRunnable = Runnable {
+        if (!isPaused && hasWindowFocus() && !isFinishing && !isDestroyed && showLockScreen && !previewLock &&
+            !editingLockScreen && !unlockingKeyguard && !keyguardFallback && !autoAuthAttemptedThisWake &&
+            vm.settings.value.lockScreen.autoAuthOnWake && lockDeviceSecure &&
+            keyguard.isKeyguardLocked && displayPower.isInteractive
+        ) {
+            autoAuthAttemptedThisWake = true
+            unlockFromLauncher()
+        }
+    }
+
+    private fun scheduleAutoAuth(delayMs: Long = 160L) {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
+        if (!showLockScreen || previewLock || editingLockScreen || unlockingKeyguard || keyguardFallback ||
+            autoAuthAttemptedThisWake || !vm.settings.value.lockScreen.autoAuthOnWake || !lockDeviceSecure ||
+            !keyguard.isKeyguardLocked || !displayPower.isInteractive
+        ) return
+        autoAuthHandler.postDelayed(autoAuthRunnable, delayMs)
+    }
 
     private fun usesLauncherLockScreen(options: LockScreenOptions = vm.settings.value.lockScreen): Boolean =
         !keyguardFallback && GestureAccessibilityService.instance == null &&
@@ -620,6 +828,7 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     private fun prepareLockScreen() {
         if (!usesLauncherLockScreen()) return
+        lockDeviceSecure = readLockDeviceSecure(this)
         previewLock = false
         setShowWhenLocked(true)
         showLockScreen = true
@@ -630,19 +839,63 @@ class MainActivity : ComponentActivity(), HomeActions {
         showLockScreen = true
     }
 
+    private fun markUnlockPending() {
+        unlockQueuedThisWake = true
+        pendingUnlockAnim = true
+        pendingUnlockAtMs = android.os.SystemClock.uptimeMillis()
+    }
+
+    private fun queueUnlockWave() {
+        if (showSettings || previewLock) return
+        if (!unlockQueuedThisWake) markUnlockPending()
+        tryFireUnlockAnim()
+    }
+
     private fun closeLockScreen() {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
+        autoAuthAttemptedThisWake = false
+        editingLockScreen = false
         unlockingKeyguard = false
         keyguardFallback = false
         if (!showLockScreen) return
+        val wasPreview = previewLock
         setShowWhenLocked(usesLauncherLockScreen())
         previewLock = false
         showLockScreen = false
-        pendingUnlockAnim = false
-        wakeSignal++
+        com.example.expressivelauncher.ui.components.LockWallpaper.releaseMemory()
+        com.example.expressivelauncher.ui.components.LockVideoWallpaper.releaseMemory()
+        com.example.expressivelauncher.ui.home.releaseLockScreenCaches()
+        if (!wasPreview) queueUnlockWave()
     }
 
-    private fun unlockFromLauncher() {
+    private fun openWidgetAfterUnlock(info: android.appwidget.AppWidgetProviderInfo) {
+        val pkg = info.provider.packageName
+        val profile = info.profile
+        val appCtx = applicationContext
+        unlockFromLauncher {
+            val launched = runCatching {
+                val la = appCtx.getSystemService(android.content.pm.LauncherApps::class.java)
+                val target = la?.getActivityList(pkg, profile)?.firstOrNull()
+                if (target != null) {
+                    la.startMainActivity(target.componentName, profile, null, null)
+                    true
+                } else false
+            }.getOrDefault(false)
+            if (!launched) {
+                runCatching {
+                    appCtx.packageManager.getLaunchIntentForPackage(pkg)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ?.let(appCtx::startActivity)
+                }
+            }
+        }
+    }
+
+    private fun unlockFromLauncher(afterUnlock: (() -> Unit)? = null) {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
+        autoAuthAttemptedThisWake = true
         if (previewLock || !keyguard.isKeyguardLocked) {
+            afterUnlock?.invoke()
             closeLockScreen()
             return
         }
@@ -650,6 +903,7 @@ class MainActivity : ComponentActivity(), HomeActions {
         unlockingKeyguard = true
         keyguard.requestDismissKeyguard(this, object : android.app.KeyguardManager.KeyguardDismissCallback() {
             override fun onDismissSucceeded() = runOnUiThread {
+                afterUnlock?.invoke()
                 closeLockScreen()
             }
 
@@ -670,8 +924,12 @@ class MainActivity : ComponentActivity(), HomeActions {
     }
 
     override fun onPause() {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
         isPaused = true
         pauseCount++
+        // Focus may briefly leave during system authentication. The pending
+        // signal expires in tryFireUnlockAnim and is cleared on screen off.
+        com.example.expressivelauncher.ui.motion.AdaptiveMotion.detach()
         super.onPause()
     }
 
@@ -684,10 +942,23 @@ class MainActivity : ComponentActivity(), HomeActions {
         if (Build.VERSION.SDK_INT >= 31) windowManager.removeCrossWindowBlurEnabledListener(blurListener)
         vm.widgets.stopListening()
         vm.flushLayout()
+        com.example.expressivelauncher.ui.components.IconBitmaps.trimToSize(4 * 1024 * 1024)
+        vm.repo.trimMemory(3 * 1024 * 1024)
+        if (com.example.expressivelauncher.ui.components.CustomWallpaper.active &&
+            vm.settings.value.glassIconStyle != com.example.expressivelauncher.data.GlassIconStyle.CLEAR
+        ) {
+            com.example.expressivelauncher.ui.components.WallpaperBlur.releaseForBackground()
+        }
+        if (!showLockScreen && !LockScreenActivity.isVisible) {
+            com.example.expressivelauncher.ui.components.LockWallpaper.releaseMemory()
+            com.example.expressivelauncher.ui.components.LockVideoWallpaper.releaseMemory()
+            com.example.expressivelauncher.ui.home.releaseLockScreenCaches()
+        }
         super.onStop()
     }
 
     override fun onDestroy() {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
         sleepingLock.cancel()
         unregisterReceiver(lockReceiver)
         // Кэшированные view виджетов держат контекст этой активности
@@ -697,6 +968,25 @@ class MainActivity : ComponentActivity(), HomeActions {
     }
 
     // ---------- Обои и системные панели ----------
+
+    private fun checkSystemWallpaper() {
+        // A colour callback may be missed while we are away or when two images share a palette.
+        wallpaperCheck?.cancel()
+        if (com.example.expressivelauncher.ui.components.CustomWallpaper.active) return
+        wallpaperCheck = lifecycleScope.launch {
+            val id = withContext(Dispatchers.IO) {
+                runCatching { WallpaperManager.getInstance(applicationContext).getWallpaperId(WallpaperManager.FLAG_SYSTEM) }
+                    .getOrNull()
+            }
+            if (com.example.expressivelauncher.ui.components.CustomWallpaper.active) return@launch
+            val previous = lastSystemWallpaperId
+            if (id != null) lastSystemWallpaperId = id
+            val changed = previous != null && id != null && id != previous
+            if (changed || com.example.expressivelauncher.ui.components.WallpaperBlur.systemReadDue()) {
+                WallpaperGlass.invalidate()
+            }
+        }
+    }
 
     private fun watchWallpaperColors() {
         if (Build.VERSION.SDK_INT < 31) return
@@ -739,6 +1029,7 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     private fun closeSettings() {
         showSettings = false
+        initialSettingsPage = com.example.expressivelauncher.ui.settings.SettingsPage.HOME
         applySystemBars()
     }
 
@@ -808,7 +1099,7 @@ class MainActivity : ComponentActivity(), HomeActions {
 
     private fun acceptPinnedWidget(request: LauncherApps.PinItemRequest, info: AppWidgetProviderInfo) {
         if (!runCatching { request.isValid }.getOrDefault(false)) {
-            com.example.expressivelauncher.ui.components.LauncherToast.show(getString(R.string.backup_failed))
+            com.example.expressivelauncher.ui.components.LauncherToast.show(uiString(R.string.backup_failed))
             return
         }
         val (width, height) = com.example.expressivelauncher.ui.home.widgetDefaultSpan(info, resources.displayMetrics.density)
@@ -828,7 +1119,7 @@ class MainActivity : ComponentActivity(), HomeActions {
         }.getOrDefault(false)
         if (!accepted) {
             cancelWidget(p)
-            com.example.expressivelauncher.ui.components.LauncherToast.show(getString(R.string.backup_failed))
+            com.example.expressivelauncher.ui.components.LauncherToast.show(uiString(R.string.backup_failed))
             return
         }
         vm.pendingWidget = null
@@ -845,8 +1136,8 @@ class MainActivity : ComponentActivity(), HomeActions {
             .toBundle()
     } else null
 
-    override fun addWidget(info: AppWidgetProviderInfo, spanX: Int, spanY: Int, page: Int) {
-        bindWidget(info, spanX, spanY, page)
+    override fun addWidget(info: AppWidgetProviderInfo, spanX: Int, spanY: Int, page: Int, floating: Boolean) {
+        bindWidget(info, spanX, spanY, page, floating = floating)
     }
 
     private fun bindWidget(
@@ -855,13 +1146,14 @@ class MainActivity : ComponentActivity(), HomeActions {
         spanY: Int,
         page: Int,
         pinRequest: LauncherApps.PinItemRequest? = null,
+        floating: Boolean = false,
     ) {
         if (vm.pendingWidget != null) return
         val id = runCatching { vm.widgets.allocateId() }.getOrElse {
-            com.example.expressivelauncher.ui.components.LauncherToast.show(getString(R.string.backup_failed))
+            com.example.expressivelauncher.ui.components.LauncherToast.show(uiString(R.string.backup_failed))
             return
         }
-        val p = LauncherViewModel.PendingWidgetState(id, info, spanX, spanY, page, pinRequest)
+        val p = LauncherViewModel.PendingWidgetState(id, info, spanX, spanY, page, pinRequest, floating)
         vm.pendingWidget = p
         val approxW = (spanX * 72).coerceAtLeast(72)
         val approxH = (spanY * 72).coerceAtLeast(72)
@@ -919,7 +1211,8 @@ class MainActivity : ComponentActivity(), HomeActions {
     }
 
     private fun finishWidget(p: LauncherViewModel.PendingWidgetState) {
-        vm.addWidget(p.id, p.info, p.spanX, p.spanY, p.page)
+        if (p.floating) TabletPrefs.addFloating(p.id, vm.providerKey(p.info))
+        else vm.addWidget(p.id, p.info, p.spanX, p.spanY, p.page)
         vm.pendingWidget = null
     }
 
@@ -931,13 +1224,20 @@ class MainActivity : ComponentActivity(), HomeActions {
     // ---------- HomeActions ----------
 
     override fun openSettings() {
+        initialSettingsPage = com.example.expressivelauncher.ui.settings.SettingsPage.HOME
+        showSettings = true
+        applySystemBars()
+    }
+
+    override fun openSettingsPage(page: com.example.expressivelauncher.ui.settings.SettingsPage) {
+        initialSettingsPage = page
         showSettings = true
         applySystemBars()
     }
 
     override fun pickWallpaper() {
         runCatching {
-            startActivity(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), getString(R.string.home_wallpaper)))
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SET_WALLPAPER), uiString(R.string.home_wallpaper)))
         }
     }
 
@@ -993,9 +1293,10 @@ class MainActivity : ComponentActivity(), HomeActions {
     private var lastAppliedWindowBlurPx = -1
 
     private fun applyBlur() {
-        val wanted = maxOf(homeBlurDp, overlayBlurDp)
+        val powerLite = isPowerSaveActive() && vm.settings.value.powerSaveSimplifyGraphics
+        val wanted = if (powerLite) 0 else maxOf(homeBlurDp, overlayBlurDp)
         behindBlurred = wanted > 0
-        drawerBlurred = homeBlurDp > 0
+        drawerBlurred = !powerLite && homeBlurDp > 0
         // Со своими обоями за окном ничего не видно: размывать системой то, что закрыто картинкой лаунчера,
         // — лишняя работа видеокарты на каждом кадре (свои обои размываются готовой копией, см. LauncherWallpaper)
         val radiusDp = if (com.example.expressivelauncher.ui.components.CustomWallpaper.active) 0 else wanted
@@ -1066,5 +1367,25 @@ class MainActivity : ComponentActivity(), HomeActions {
     override fun importLayout() { importLauncher.launch(arrayOf("application/json", "*/*")) }
     override fun pickFont() { fontLauncher.launch(arrayOf("font/*", "application/x-font-ttf", "application/octet-stream", "*/*")) }
 
-    private fun toast(res: Int) = runOnUiThread { com.example.expressivelauncher.ui.components.LauncherToast.show(getString(res)) }
+    private fun toast(res: Int) = runOnUiThread { com.example.expressivelauncher.ui.components.LauncherToast.show(uiString(res)) }
+}
+
+/** Изолирует чтение drawerBlurred, чтобы открытие/закрытие шторки не перекомпоновывало MainActivity и HomeScreen. */
+@androidx.compose.runtime.Composable
+private fun LiveWallpaper(blurred: () -> Boolean) {
+    com.example.expressivelauncher.ui.components.LauncherWallpaper(
+        blurred = blurred(),
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+/** Изолирует чтение homeAlpha под настройками, чтобы плавный fade не перекомпоновывал корневой setContent. */
+@androidx.compose.runtime.Composable
+private fun HomeDimUnderGlass(homeAlphaState: androidx.compose.runtime.State<Float>) {
+    Box(
+        Modifier.fillMaxSize().drawBehind {
+            val dim = 1f - homeAlphaState.value
+            if (dim > 0.001f) drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.32f * dim))
+        },
+    )
 }

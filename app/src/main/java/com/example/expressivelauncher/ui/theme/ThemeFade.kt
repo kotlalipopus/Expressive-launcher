@@ -15,13 +15,15 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.platform.LocalGraphicsContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -39,18 +41,32 @@ import kotlinx.coroutines.sync.withLock
  * переключении по кругу картинка не прыгает.
  */
 @Stable
-class ThemeFade internal constructor(private val scope: CoroutineScope, internal val layer: GraphicsLayer) {
+class ThemeFade internal constructor(
+    private val scope: CoroutineScope,
+    private val graphicsContext: GraphicsContext,
+) {
+    internal var activeLayer: GraphicsLayer? = null
+        private set
     internal var capture by mutableStateOf(false)
     internal var overlay by mutableStateOf<ImageBitmap?>(null)
     internal val alpha = Animatable(0f)
     private val mutex = Mutex()
     private var fadeJob: Job? = null
 
+    internal fun releaseLayer() {
+        activeLayer?.let {
+            activeLayer = null
+            graphicsContext.releaseGraphicsLayer(it)
+        }
+    }
+
     /** Применяет [apply] (обычно запись настроек) с кросс-фейдом. [durationMs] — длительность растворения. */
     fun switch(durationMs: Int = 320, apply: () -> Unit) {
         scope.launch {
             mutex.withLock {
                 var shot: ImageBitmap? = null
+                val layer = graphicsContext.createGraphicsLayer()
+                activeLayer = layer
                 capture = true
                 try {
                     // Первый кадр записывает содержимое в слой, второй гарантирует, что запись завершена
@@ -59,6 +75,7 @@ class ThemeFade internal constructor(private val scope: CoroutineScope, internal
                     shot = runCatching { layer.toImageBitmap() }.getOrNull()
                 } finally {
                     capture = false
+                    releaseLayer()
                     apply()
                 }
                 if (shot == null || durationMs <= 0) return@withLock
@@ -81,8 +98,10 @@ class ThemeFade internal constructor(private val scope: CoroutineScope, internal
 @Composable
 fun rememberThemeFade(): ThemeFade {
     val scope = rememberCoroutineScope()
-    val layer = rememberGraphicsLayer()
-    return remember(scope, layer) { ThemeFade(scope, layer) }
+    val graphicsContext = LocalGraphicsContext.current
+    val fade = remember(scope, graphicsContext) { ThemeFade(scope, graphicsContext) }
+    DisposableEffect(fade) { onDispose { fade.releaseLayer() } }
+    return fade
 }
 
 /** null — смена применяется сразу (например, в превью). */
@@ -90,9 +109,10 @@ val LocalThemeFade = staticCompositionLocalOf<ThemeFade?> { null }
 
 /** Корень, который снимается для кросс-фейда. Растворяющийся снимок рисуется внутри него же. */
 fun Modifier.themeFadeSource(fade: ThemeFade): Modifier = drawWithContent {
-    if (fade.capture) {
-        fade.layer.record { this@drawWithContent.drawContent() }
-        drawLayer(fade.layer)
+    val layer = if (fade.capture) fade.activeLayer else null
+    if (layer != null) {
+        layer.record { this@drawWithContent.drawContent() }
+        drawLayer(layer)
     } else {
         drawContent()
     }
@@ -171,9 +191,10 @@ private fun lerpScheme(a: ColorScheme, b: ColorScheme, t: Float): ColorScheme {
     )
 }
 
-/** Применить изменение темы с кросс-фейдом; без источника — сразу. */
+/** Применить изменение темы с кросс-фейдом; без источника или в энергосбережении — сразу. */
 @Composable
 fun rememberThemeSwitch(): (apply: () -> Unit) -> Unit {
     val fade = LocalThemeFade.current
-    return remember(fade) { { apply -> if (fade != null) fade.switch(apply = apply) else apply() } }
+    val lite = com.example.expressivelauncher.ui.LocalFx.current.lite
+    return remember(fade, lite) { { apply -> if (fade != null && !lite) fade.switch(apply = apply) else apply() } }
 }

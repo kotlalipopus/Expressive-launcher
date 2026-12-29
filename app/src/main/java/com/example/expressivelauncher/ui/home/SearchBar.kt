@@ -1,5 +1,7 @@
 package com.example.expressivelauncher.ui.home
 
+import com.example.expressivelauncher.data.uiString
+
 import com.example.expressivelauncher.ui.theme.accentColors
 import android.content.Context
 import android.content.Intent
@@ -48,7 +50,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -140,7 +142,7 @@ object SearchLaunch {
             )
             SearchTool.APPS -> { openApps(); true }
         }
-        if (!ok) com.example.expressivelauncher.ui.components.LauncherToast.show(ctx.getString(R.string.no_browser))
+        if (!ok) com.example.expressivelauncher.ui.components.LauncherToast.show(ctx.uiString(R.string.no_browser))
     }
 }
 
@@ -161,12 +163,21 @@ fun PixelSearchBar(
 ) {
     val cs = MaterialTheme.colorScheme
     val s = LocalSettings.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val haptics = LocalHaptics.current
     val context = LocalContext.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val engine = com.example.expressivelauncher.data.SearchEngines[s.searchEngine.coerceIn(com.example.expressivelauncher.data.SearchEngines.indices)]
-    val scale by animateFloatAsState(if (pressed) 0.97f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "pillScale")
+    val scale = when {
+        fx.minimalAnim -> 1f
+        fx.lightAnim -> animateFloatAsState(
+            if (pressed) 0.975f else 1f,
+            androidx.compose.animation.core.tween(85, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            label = "pillScale",
+        ).value
+        else -> animateFloatAsState(if (pressed) 0.97f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "pillScale").value
+    }
     // Внутри дока строка — концентрична ему: радиус дока минус отступ 8 dp, иначе углы строки и дока
     // расходятся и строка выглядит кривой. Без подложки дока — обычная «таблетка»
     val insideDock = s.showDock && s.dockBackground
@@ -188,7 +199,7 @@ fun PixelSearchBar(
         modifier = modifier
             .fillMaxWidth()
             .height(56.dp)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .then(if (fx.minimalAnim) Modifier else Modifier.graphicsLayer { scaleX = scale; scaleY = scale })
             .clip(shape)
             .combinedClickable(
                 interactionSource = source,

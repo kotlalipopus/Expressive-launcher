@@ -1,5 +1,7 @@
 package com.example.expressivelauncher
 
+import com.example.expressivelauncher.data.LauncherUiPacks
+
 import android.app.KeyguardManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -28,6 +30,7 @@ import androidx.core.content.ContextCompat
 import com.example.expressivelauncher.data.LockScreenOptions
 import com.example.expressivelauncher.data.LockUnlockStyle
 import com.example.expressivelauncher.data.Permissions
+import com.example.expressivelauncher.data.readLockDeviceSecure
 import com.example.expressivelauncher.ui.Fx
 import com.example.expressivelauncher.ui.LocalFx
 import com.example.expressivelauncher.ui.LocalHaptics
@@ -46,14 +49,51 @@ internal class LockScreenActivity : ComponentActivity() {
     private val keyguard by lazy { getSystemService(KeyguardManager::class.java) }
     private val haptics by lazy { Haptics(this) { store.state.value } }
     private var authenticating by mutableStateOf(false)
+    private var lockDeviceSecure by mutableStateOf(true)
     private var editingMode by mutableStateOf(false)
     private var observingUnlock = false
+    private var powerSave by mutableStateOf(false)
+    private val autoAuthHandler = Handler(Looper.getMainLooper())
+    private var autoAuthAttemptedThisWake = false
+    private val autoAuthRunnable = Runnable {
+        if (isVisible && hasWindowFocus() && !isFinishing && !isDestroyed && !editingMode && !authenticating &&
+            !autoAuthAttemptedThisWake && store.state.value.lockScreen.autoAuthOnWake &&
+            lockDeviceSecure && keyguard.isKeyguardLocked &&
+            getSystemService(PowerManager::class.java).isInteractive
+        ) {
+            autoAuthAttemptedThisWake = true
+            authenticate()
+        }
+    }
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    autoAuthHandler.removeCallbacks(autoAuthRunnable)
+                    autoAuthAttemptedThisWake = false
+                }
+                Intent.ACTION_SCREEN_ON -> {
+                    autoAuthAttemptedThisWake = false
+                    scheduleAutoAuth()
+                }
+            }
+        }
+    }
+    private val powerReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            powerSave = getSystemService(PowerManager::class.java).isPowerSaveMode
+        }
+    }
     private val unlocked = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             // Если пользователь в редакторе экрана блокировки открыл галерею (и ради неё разблокировал телефон),
             // НЕ закрываем экран блокировки, чтобы выбор фото успешно применился.
-            if (!editingMode) finishAndRemoveTask()
+            if (!editingMode) finishAfterUnlock()
         }
+    }
+
+    override fun attachBaseContext(base: Context) {
+        super.attachBaseContext(LauncherUiPacks.configuredContext(base))
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -72,6 +112,8 @@ internal class LockScreenActivity : ComponentActivity() {
             finishAndRemoveTask()
             return
         }
+        homeWaveAt = 0L
+        lockDeviceSecure = readLockDeviceSecure(this)
         setShowWhenLocked(true)
         isVisible = true
         com.example.expressivelauncher.data.BadgeListenerService.ensureBound(this)
@@ -80,13 +122,44 @@ internal class LockScreenActivity : ComponentActivity() {
         ContextCompat.registerReceiver(
             this, unlocked, IntentFilter(Intent.ACTION_USER_PRESENT), ContextCompat.RECEIVER_NOT_EXPORTED,
         )
+        powerSave = getSystemService(PowerManager::class.java).isPowerSaveMode
+        ContextCompat.registerReceiver(
+            this, powerReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED), ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+        ContextCompat.registerReceiver(
+            this,
+            screenReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_SCREEN_OFF)
+            },
+            ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
         observingUnlock = true
         setContent {
             val raw by store.state.collectAsState()
             val spec = LauncherThemes.of(raw.style)
-            val settings = spec.effective(raw, android.animation.ValueAnimator.areAnimatorsEnabled())
-            val lite = spec.lite || (raw.liteOnPowerSave && getSystemService(PowerManager::class.java).isPowerSaveMode)
-            val fx = Fx(lite = lite, blur = settings.blurBackground && !lite)
+            val powerSaveActive = when (raw.powerSaveTrigger) {
+                com.example.expressivelauncher.data.PowerSaveTrigger.ALWAYS -> true
+                com.example.expressivelauncher.data.PowerSaveTrigger.SYSTEM -> powerSave
+                com.example.expressivelauncher.data.PowerSaveTrigger.OFF -> false
+            }
+            val effectiveRaw = if (powerSaveActive && raw.powerSaveAmoled) raw.copy(amoled = true) else raw
+            val settings = spec.effective(effectiveRaw, android.animation.ValueAnimator.areAnimatorsEnabled())
+            val lite = spec.lite || (powerSaveActive && raw.powerSaveSimplifyGraphics)
+            val animLevel = when {
+                powerSaveActive -> raw.powerSaveMotion
+                spec.lite -> com.example.expressivelauncher.data.PowerSaveMotion.LIGHT
+                else -> com.example.expressivelauncher.data.PowerSaveMotion.FULL
+            }
+            val fx = Fx(
+                lite = lite,
+                blur = settings.blurBackground && !lite,
+                powerSave = powerSaveActive,
+                systemPowerSave = powerSave,
+                animLevel = animLevel,
+                pauseBackground = powerSaveActive && raw.powerSavePauseBackground,
+            )
             LaunchedEffect(raw.lockScreen.enabled, raw.lockScreen.unlockStyle) {
                 if (!canShow(this@LockScreenActivity, raw.lockScreen)) finishAndRemoveTask()
             }
@@ -101,12 +174,17 @@ internal class LockScreenActivity : ComponentActivity() {
                     LauncherLockScreen(
                         settings.lockScreen,
                         Modifier.fillMaxSize(),
-                        onUnlock = ::authenticate,
+                        deviceSecure = lockDeviceSecure,
+                        onUnlock = { authenticate() },
+                        onOpenWidget = ::openWidgetAfterUnlock,
                         authenticating = authenticating,
                         onUpdateOptions = { transform ->
                             store.update { it.copy(lockScreen = transform(it.lockScreen)) }
                         },
-                        onEditingChange = { editingMode = it },
+                        onEditingChange = {
+                            editingMode = it
+                            if (it) autoAuthHandler.removeCallbacks(autoAuthRunnable)
+                        },
                     )
                     LauncherToastHost()
                 }
@@ -117,38 +195,121 @@ internal class LockScreenActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        lockDeviceSecure = readLockDeviceSecure(this)
         setShowWhenLocked(true)
         com.example.expressivelauncher.data.BadgeListenerService.ensureBound(this)
     }
 
+    override fun onStart() {
+        super.onStart()
+        (application as LauncherApp).widgets.startListening()
+    }
+
+    override fun onStop() {
+        (application as LauncherApp).widgets.stopListening()
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
+        lockDeviceSecure = readLockDeviceSecure(this)
         isVisible = true
         com.example.expressivelauncher.data.BadgeListenerService.ensureBound(this)
         val interactive = getSystemService(PowerManager::class.java).isInteractive
-        if (!editingMode && interactive && !keyguard.isKeyguardLocked) finishAndRemoveTask()
+        if (!editingMode && interactive && !keyguard.isKeyguardLocked) {
+            finishAfterUnlock()
+        } else if (interactive && keyguard.isKeyguardLocked) {
+            scheduleAutoAuth()
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) scheduleAutoAuth(60L)
     }
 
     override fun onPause() {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
         isVisible = false
         super.onPause()
     }
 
     override fun onDestroy() {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
         isVisible = false
-        if (observingUnlock) unregisterReceiver(unlocked)
+        if (observingUnlock) {
+            unregisterReceiver(unlocked)
+            unregisterReceiver(powerReceiver)
+            unregisterReceiver(screenReceiver)
+        }
+        (application as LauncherApp).widgets.releaseViews(this)
+        com.example.expressivelauncher.ui.components.LockWallpaper.releaseMemory()
+        com.example.expressivelauncher.ui.components.LockVideoWallpaper.releaseMemory()
+        com.example.expressivelauncher.ui.home.releaseLockScreenCaches()
         super.onDestroy()
     }
 
-    private fun authenticate() {
+    private fun scheduleAutoAuth(delayMs: Long = 160L) {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
+        if (!store.state.value.lockScreen.autoAuthOnWake || editingMode || authenticating ||
+            autoAuthAttemptedThisWake || !lockDeviceSecure || !keyguard.isKeyguardLocked ||
+            !getSystemService(PowerManager::class.java).isInteractive
+        ) return
+        autoAuthHandler.postDelayed(autoAuthRunnable, delayMs)
+    }
+
+    private fun finishAfterUnlock() {
+        // Only a presentation hint. Never use this to authorize access or dismiss keyguard.
+        if (!isFinishing && !editingMode) homeWaveAt = android.os.SystemClock.uptimeMillis()
+        finishAndRemoveTask()
+    }
+
+    private fun openWidgetAfterUnlock(info: android.appwidget.AppWidgetProviderInfo) {
+        val pkg = info.provider.packageName
+        val profile = info.profile
+        val appCtx = applicationContext
+        authenticate {
+            val launched = runCatching {
+                val la = appCtx.getSystemService(android.content.pm.LauncherApps::class.java)
+                val target = la?.getActivityList(pkg, profile)?.firstOrNull()
+                if (target != null) {
+                    la.startMainActivity(target.componentName, profile, null, null)
+                    true
+                } else false
+            }.getOrDefault(false)
+            if (!launched) {
+                runCatching {
+                    appCtx.packageManager.getLaunchIntentForPackage(pkg)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        ?.let(appCtx::startActivity)
+                }
+            }
+        }
+    }
+
+    private fun authenticate(afterUnlock: (() -> Unit)? = null) {
+        autoAuthHandler.removeCallbacks(autoAuthRunnable)
+        autoAuthAttemptedThisWake = true
         if (authenticating) return
         if (!keyguard.isKeyguardLocked) {
-            finishAndRemoveTask()
+            if (afterUnlock != null) {
+                afterUnlock()
+                finishAndRemoveTask()
+            } else {
+                finishAfterUnlock()
+            }
             return
         }
         authenticating = true
         keyguard.requestDismissKeyguard(this, object : KeyguardManager.KeyguardDismissCallback() {
-            override fun onDismissSucceeded() { finishAndRemoveTask() }
+            override fun onDismissSucceeded() {
+                if (afterUnlock != null) {
+                    afterUnlock()
+                    finishAndRemoveTask()
+                } else {
+                    finishAfterUnlock()
+                }
+            }
             override fun onDismissCancelled() { authenticating = false }
             override fun onDismissError() {
                 setShowWhenLocked(false)
@@ -158,6 +319,16 @@ internal class LockScreenActivity : ComponentActivity() {
     }
 
     companion object {
+        // The lock and home activities share the main thread, but not a task.
+        // Keep this short-lived so returning from another app never replays an old wave.
+        private var homeWaveAt = 0L
+
+        internal fun takeHomeWave(): Boolean {
+            val at = homeWaveAt
+            homeWaveAt = 0L
+            return at > 0L && android.os.SystemClock.uptimeMillis() - at in 0L..1500L
+        }
+
         const val EXTRA_PREPARE = "prepare_after_sleep"
 
         fun displayHasSettled(context: Context): Boolean {

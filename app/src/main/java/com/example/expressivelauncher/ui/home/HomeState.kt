@@ -206,13 +206,15 @@ interface HomeActions {
     /** Система разрешает размывать то, что под окном (обои). В режиме энергосбережения Android это отключает. */
     val crossWindowBlur: Boolean
     fun setLanguage(language: com.example.expressivelauncher.data.AppLanguage)
+    fun setRemoteLanguage(tag: String)
     fun setWallpaperScroll(position: Float, pages: Int)
     /** Под строкой состояния сейчас не обои, а поверхность приложения. */
     fun setOverSurface(over: Boolean)
     fun pickIconTheme()
     fun pickAppIcon(app: AppInfo)
     fun openSettings()
-    fun addWidget(info: android.appwidget.AppWidgetProviderInfo, spanX: Int, spanY: Int, page: Int)
+    fun openSettingsPage(page: com.example.expressivelauncher.ui.settings.SettingsPage) = openSettings()
+    fun addWidget(info: android.appwidget.AppWidgetProviderInfo, spanX: Int, spanY: Int, page: Int, floating: Boolean = false)
     fun reconfigureWidget(widgetId: Int)
     fun pickWallpaper()
     fun expandNotifications()
@@ -230,7 +232,7 @@ interface HomeActions {
     fun pickFont()
     fun perform(action: GestureAction, openDrawer: () -> Unit, openSearch: () -> Unit, openAssistant: () -> Unit = {}) {
         when (action) {
-            GestureAction.NONE -> Unit
+            GestureAction.NONE, GestureAction.OPEN_APP -> Unit
             GestureAction.NOTIFICATIONS -> expandNotifications()
             GestureAction.RECENTS -> openRecents()
             GestureAction.DRAWER -> openDrawer()

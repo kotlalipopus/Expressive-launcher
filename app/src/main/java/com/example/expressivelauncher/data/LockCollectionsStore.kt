@@ -158,6 +158,7 @@ object LockCollectionsStore {
         put("weekInfo", options.weekInfo)
         put("unlockStyle", options.unlockStyle.name)
         put("unlockShape", options.unlockShape)
+        put("autoAuthOnWake", options.autoAuthOnWake)
         put("fpSize", options.fingerprintSize.toDouble())
         put("fpOffsetY", options.fingerprintOffsetY.toDouble())
         put("notifPos", options.notificationsPosition.toDouble())
@@ -167,6 +168,7 @@ object LockCollectionsStore {
         put("clockBlur", options.clockBlur.toDouble())
         put("leftShortcut", options.leftShortcut.name)
         put("rightShortcut", options.rightShortcut.name)
+        put("appWidgets", encodeLockAppWidgets(options.appWidgets))
     }
 
     private fun fromJson(o: JSONObject): LockCollectionEntry {
@@ -190,15 +192,17 @@ object LockCollectionsStore {
             weekInfo = o.optBoolean("weekInfo", d.weekInfo),
             unlockStyle = enumOf("unlockStyle", d.unlockStyle, LockUnlockStyle.entries.toTypedArray()),
             unlockShape = o.optBoolean("unlockShape", d.unlockShape),
+            autoAuthOnWake = o.optBoolean("autoAuthOnWake", d.autoAuthOnWake),
             fingerprintSize = o.optDouble("fpSize", d.fingerprintSize.toDouble()).toFloat().coerceIn(0.6f, 1.6f),
             fingerprintOffsetY = o.optDouble("fpOffsetY", d.fingerprintOffsetY.toDouble()).toFloat().coerceIn(-36f, 240f),
-            notificationsPosition = o.optDouble("notifPos", d.notificationsPosition.toDouble()).toFloat().coerceIn(0f, 1f),
+            notificationsPosition = o.optDouble("notifPos", 0.0).toFloat().coerceIn(0f, 1f),
             useAccent = o.optBoolean("useAccent", d.useAccent),
             clockColor = o.optInt("clockColor", 0),
             clockOpacity = o.optDouble("clockOpacity", d.clockOpacity.toDouble()).toFloat().coerceIn(0f, 1f),
             clockBlur = o.optDouble("clockBlur", d.clockBlur.toDouble()).toFloat().coerceIn(0f, 1f),
             leftShortcut = enumOf("leftShortcut", d.leftShortcut, LockShortcut.entries.toTypedArray()),
             rightShortcut = enumOf("rightShortcut", d.rightShortcut, LockShortcut.entries.toTypedArray()),
+            appWidgets = decodeLockAppWidgets(o.optString("appWidgets", "")),
         )
         return LockCollectionEntry(
             id = o.optString("id", UUID.randomUUID().toString()),

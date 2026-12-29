@@ -177,7 +177,10 @@ private fun ClockContent(style: ClockStyle, refreshKey: Int, ink: Color, glass: 
             }
         }
         if (style == ClockStyle.BIG) {
-            val infoHeight = if (s.showDate || showBattery) 28.dp else 0.dp
+            // При смене размера окна ячейка бывает временно ниже строки даты.
+            if (maxWidth <= 0.dp || maxHeight <= 0.dp) return@BoxWithConstraints
+            val showInfo = (s.showDate || showBattery) && maxHeight > 28.dp
+            val infoHeight = if (showInfo) 28.dp else 0.dp
             val size = with(LocalDensity.current) {
                 min(min(maxHeight - infoHeight, maxWidth * 0.5f) * 0.9f, 112.dp).toSp()
             } * s.clockScale
@@ -194,7 +197,7 @@ private fun ClockContent(style: ClockStyle, refreshKey: Int, ink: Color, glass: 
                     ),
                     ink,
                 )
-                info()
+                if (showInfo) info()
             }
         } else {
             val size = 40.sp * s.clockScale
@@ -224,6 +227,22 @@ private fun ClockContent(style: ClockStyle, refreshKey: Int, ink: Color, glass: 
 /** Новое значение въезжает снизу и вытесняет старое вверх. */
 @Composable
 private fun RollingText(text: String, style: TextStyle, color: Color) {
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    if (fx.minimalAnim) {
+        Text(text, style = style, color = color, maxLines = 1)
+        return
+    }
+    if (fx.lightAnim) {
+        AnimatedContent(
+            targetState = text,
+            transitionSpec = {
+                fadeIn(androidx.compose.animation.core.tween(160)) togetherWith
+                    fadeOut(androidx.compose.animation.core.tween(120))
+            },
+            label = "clockDigitsLight",
+        ) { Text(it, style = style, color = color, maxLines = 1) }
+        return
+    }
     val spec = MaterialTheme.motionScheme.defaultSpatialSpec<androidx.compose.ui.unit.IntOffset>()
     val fade = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
     AnimatedContent(

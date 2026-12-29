@@ -72,7 +72,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -328,7 +328,7 @@ fun AnimatedVisibilityScope.AppStyleSheet(app: AppInfo, vm: LauncherViewModel, o
             app = app,
             themes = iconThemes,
             initialThemeId = style.iconPackId?.takeIf { id -> iconThemes.any { it.id == id } }
-                ?: settings.iconTheme.takeIf { id -> iconThemes.any { it.id == id } }
+                ?: settings.activeIconTheme.takeIf { id -> iconThemes.any { it.id == id } }
                 ?: iconThemes.first().id,
             onDismiss = { showPackPicker = false },
             onPick = { packId, drawableName ->

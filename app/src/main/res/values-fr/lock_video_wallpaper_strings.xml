@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lock_video_pick">Choisir un fond vidéo</string>
+    <string name="lock_video_hint">Uniquement sur le verrouillage du lanceur. Lecture en boucle sans son, sans modifier le verrouillage Android.</string>
+    <string name="lock_video_remove">Retirer le fond vidéo</string>
+    <string name="lock_video_remove_hint">Revenir au fond statique précédent</string>
+    <string name="lock_video_applied">Fond vidéo appliqué</string>
+    <string name="lock_video_failed">Choisis une vidéo lisible de 60 secondes, 64 Mo et 2560 pixels par côté au maximum.</string>
+</resources>

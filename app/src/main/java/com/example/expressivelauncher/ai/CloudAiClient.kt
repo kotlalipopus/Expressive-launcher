@@ -45,6 +45,7 @@ data class AiEndpointConfig(
     val apiBaseUrl: String = "",
     val apiKey: String = "",
     val apiModel: String = "",
+    val proModel: String = "auto",
 ) {
     companion object {
         fun fromSettings(s: Settings) = AiEndpointConfig(
@@ -53,6 +54,7 @@ data class AiEndpointConfig(
             apiBaseUrl = s.aiApiBaseUrl,
             apiKey = s.aiApiKey,
             apiModel = s.aiApiModel,
+            proModel = s.aiProModel,
         )
     }
 }
@@ -84,7 +86,21 @@ object CloudAiClient {
      * не хранились личные поддомены и адреса.
      */
     val DEFAULT_WORKER_URL: String
-        get() = BuildConfig.AI_WORKER_URL.trim()
+        get() = BuildConfig.AI_WORKER_URL.trim().ifEmpty { ExpressiveSupportClient.DEFAULT_CLOUD_URL }
+
+    /**
+     * Возвращает рабочий базовый URL облачного Worker: кастомный из настроек (если задан и не устаревший workers.dev)
+     * либо встроенный адрес Expressive Cloud по умолчанию.
+     */
+    fun resolveWorkerUrl(customWorkerUrl: String): String {
+        val custom = customWorkerUrl.trim()
+        return when {
+            custom.contains("expressive-ai-worker", ignoreCase = true) &&
+                custom.endsWith(".workers.dev", ignoreCase = true) -> DEFAULT_WORKER_URL
+            custom.isNotBlank() -> custom
+            else -> DEFAULT_WORKER_URL
+        }.trimEnd('/')
+    }
 
     @Volatile
     private var lastPrewarmMs: Long = 0L
@@ -120,19 +136,25 @@ object CloudAiClient {
         cachedDeviceId = digest.take(16).joinToString("") { "%02x".format(it) }
     }
 
+    fun getDeviceId(context: Context): String {
+        initDeviceId(context)
+        return cachedDeviceId
+    }
+
     /** Фоновый прогрев DNS + TLS 1.3 при открытии Кумо — ускоряет первый ответ на 150–400 мс. */
     suspend fun prewarmConnection(config: AiEndpointConfig) = withContext(Dispatchers.IO) {
         if (config.provider != AiProvider.CLOUDFLARE_FREE) return@withContext
         val now = System.currentTimeMillis()
         if (now - lastPrewarmMs < 45_000L) return@withContext
         lastPrewarmMs = now
-        val cleanBase = config.workerUrl.trim().trimEnd('/').ifEmpty { DEFAULT_WORKER_URL.trimEnd('/') }
+        val cleanBase = resolveWorkerUrl(config.workerUrl)
         if (!cleanBase.startsWith("https://")) return@withContext
         runCatching {
             val conn = (URL("$cleanBase/health").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 4_000
                 readTimeout = 4_000
+                setRequestProperty("User-Agent", "ExpressiveLauncher/${BuildConfig.VERSION_NAME} (Android)")
                 setRequestProperty("Connection", "keep-alive")
             }
             try {
@@ -146,7 +168,7 @@ object CloudAiClient {
 
     /** Живая проверка статуса встроенного Cloudflare Worker для вкладки «Подробнее». */
     suspend fun fetchWorkerHealth(config: AiEndpointConfig, isRu: Boolean): WorkerHealthInfo = withContext(Dispatchers.IO) {
-        val cleanBase = config.workerUrl.trim().trimEnd('/').ifEmpty { DEFAULT_WORKER_URL.trimEnd('/') }
+        val cleanBase = resolveWorkerUrl(config.workerUrl)
         if (cleanBase.isEmpty()) {
             return@withContext WorkerHealthInfo(
                 ok = false,
@@ -161,6 +183,7 @@ object CloudAiClient {
                 connectTimeout = 5_000
                 readTimeout = 5_000
                 setRequestProperty("Accept", "application/json")
+                setRequestProperty("User-Agent", "ExpressiveLauncher/${BuildConfig.VERSION_NAME} (Android)")
                 setRequestProperty("Connection", "keep-alive")
             }
             try {
@@ -278,7 +301,7 @@ object CloudAiClient {
         allowTools: Boolean,
         isRu: Boolean,
     ) {
-        val cleanBase = config.workerUrl.trim().trimEnd('/').ifEmpty { DEFAULT_WORKER_URL.trimEnd('/') }
+        val cleanBase = resolveWorkerUrl(config.workerUrl)
         if (cleanBase.isEmpty()) {
             emit(
                 CloudAiEvent.Error(
@@ -298,14 +321,22 @@ object CloudAiClient {
             put("allowTools", allowTools)
             put("launcherContext", launcherContext)
             put("messages", JSONArray(messages))
+            if (config.proModel.isNotBlank() && config.proModel != "auto") {
+                put("preferredModel", config.proModel)
+            }
         }
-        val conn = openPost("$cleanBase/v1/chat", payload.toString()) {
+        val chatUrl = "$cleanBase/v1/chat"
+        val conn = openPost(chatUrl, payload.toString()) {
             setRequestProperty("Accept", "text/event-stream")
             setRequestProperty("X-App-Client", "expressive-launcher")
             setRequestProperty("X-App-Version", BuildConfig.VERSION_NAME)
+            if (config.proModel.isNotBlank() && config.proModel != "auto") {
+                setRequestProperty("X-Preferred-Model", config.proModel)
+            }
             if (cachedDeviceId.isNotEmpty()) {
                 setRequestProperty("X-Device-Id", cachedDeviceId)
             }
+            ExpressiveSupportClient.applyCloudAuthHeaders(this, "POST", chatUrl, cachedDeviceId)
         }
         try {
             val code = conn.responseCode
@@ -793,6 +824,7 @@ object CloudAiClient {
             doOutput = true
             doInput = true
             setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            setRequestProperty("User-Agent", "ExpressiveLauncher/${BuildConfig.VERSION_NAME} (Android)")
             setRequestProperty("Connection", "keep-alive")
             headers()
             outputStream.use { os ->

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lock_video_pick">Elegir fondo de vídeo</string>
+    <string name="lock_video_hint">Solo en el bloqueo del lanzador. Se repite sin sonido; el bloqueo de Android no cambia.</string>
+    <string name="lock_video_remove">Quitar fondo de vídeo</string>
+    <string name="lock_video_remove_hint">Volver al fondo estático anterior</string>
+    <string name="lock_video_applied">Fondo de vídeo aplicado</string>
+    <string name="lock_video_failed">Elige un vídeo reproducible de hasta 60 segundos, 64 MB y 2560 píxeles por lado.</string>
+</resources>

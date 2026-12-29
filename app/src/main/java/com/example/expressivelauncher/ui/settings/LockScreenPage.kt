@@ -1,5 +1,7 @@
 package com.example.expressivelauncher.ui.settings
 
+import com.example.expressivelauncher.data.uiString
+
 import android.content.Intent
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -26,14 +28,19 @@ import androidx.compose.material.icons.rounded.RoundedCorner
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.unit.dp
 import com.example.expressivelauncher.LauncherViewModel
 import com.example.expressivelauncher.R
@@ -46,6 +53,7 @@ import com.example.expressivelauncher.data.LockUnlockStyle
 import com.example.expressivelauncher.data.Permissions
 import com.example.expressivelauncher.ui.components.CustomWallpaper
 import com.example.expressivelauncher.ui.components.LauncherToast
+import com.example.expressivelauncher.ui.components.LockVideoWallpaper
 import com.example.expressivelauncher.ui.components.LockWallpaper
 import com.example.expressivelauncher.ui.home.BuiltinWallpaperStrip
 import com.example.expressivelauncher.ui.home.HomeActions
@@ -89,6 +97,24 @@ internal fun LockScreenPage(vm: LauncherViewModel, actions: HomeActions) {
         Unit
     }
 
+    val videoRevision = LockVideoWallpaper.revision
+    val hasLockVideo = remember(context, videoRevision) { LockVideoWallpaper.selected(context) != null }
+    var importingVideo by remember { mutableStateOf(false) }
+    val videoAppliedMsg = stringResource(R.string.lock_video_applied)
+    val videoFailedMsg = stringResource(R.string.lock_video_failed)
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null && !importingVideo) {
+            importingVideo = true
+            scope.launch {
+                try {
+                    LauncherToast.show(if (LockVideoWallpaper.importVideo(context, uri)) videoAppliedMsg else videoFailedMsg)
+                } finally {
+                    importingVideo = false
+                }
+            }
+        }
+    }
+
     SettingsSection(null) {
         ToggleItem(Icons.Rounded.Lock, stringResource(R.string.lock_enable), stringResource(R.string.lock_enable_hint), lock.enabled) {
             update { current -> current.copy(enabled = it) }
@@ -118,6 +144,16 @@ internal fun LockScreenPage(vm: LauncherViewModel, actions: HomeActions) {
         ) {
             update { current -> current.copy(unlockStyle = it) }
         }
+        if (lock.unlockStyle != LockUnlockStyle.SYSTEM) {
+            ToggleItem(
+                Icons.Rounded.Fingerprint,
+                stringResource(R.string.lock_auto_auth_on_wake),
+                stringResource(R.string.lock_auto_auth_on_wake_hint),
+                lock.autoAuthOnWake,
+            ) {
+                update { current -> current.copy(autoAuthOnWake = it) }
+            }
+        }
         if (lock.enabled && lock.unlockStyle != LockUnlockStyle.SYSTEM) {
             val a11yLive = GestureAccessibilityService.instance != null
             val a11yEnabledInSettings = Permissions.hasAccessibility(context)
@@ -142,7 +178,7 @@ internal fun LockScreenPage(vm: LauncherViewModel, actions: HomeActions) {
             ) {
                 update { current -> current.copy(unlockShape = it) }
             }
-            val fpPct: (Float) -> String = { context.getString(R.string.lock_percent, (it * 100).roundToInt()) }
+            val fpPct: (Float) -> String = { context.uiString(R.string.lock_percent, (it * 100).roundToInt()) }
             SliderItem(Icons.Rounded.Fingerprint, stringResource(R.string.lock_fp_size), lock.fingerprintSize, 0.6f..1.6f, fpPct) {
                 update { current -> current.copy(fingerprintSize = it) }
             }
@@ -158,7 +194,7 @@ internal fun LockScreenPage(vm: LauncherViewModel, actions: HomeActions) {
                 onClick = actions::requestBadgeAccess,
             )
         }
-        val notifPct: (Float) -> String = { context.getString(R.string.lock_percent, (it * 100).roundToInt()) }
+        val notifPct: (Float) -> String = { context.uiString(R.string.lock_percent, (it * 100).roundToInt()) }
         SliderItem(Icons.Rounded.Notifications, stringResource(R.string.lock_notif_position), lock.notificationsPosition, 0f..1f, notifPct) {
             update { current -> current.copy(notificationsPosition = it) }
         }
@@ -190,6 +226,25 @@ internal fun LockScreenPage(vm: LauncherViewModel, actions: HomeActions) {
             onClick = openPhotoPicker,
         )
         ActionItem(
+            Icons.Rounded.Videocam,
+            stringResource(R.string.lock_video_pick),
+            stringResource(R.string.lock_video_hint),
+            onClick = {
+                if (!importingVideo) runCatching { videoPicker.launch(arrayOf("video/*")) }
+                    .onFailure { LauncherToast.show(videoFailedMsg) }
+            },
+        )
+        if (hasLockVideo) {
+            ActionItem(
+                Icons.Rounded.Wallpaper,
+                stringResource(R.string.lock_video_remove),
+                stringResource(R.string.lock_video_remove_hint),
+                onClick = {
+                    LauncherToast.show(if (LockVideoWallpaper.clear(context)) appliedMsg else failedMsg)
+                },
+            )
+        }
+        ActionItem(
             Icons.Rounded.Home,
             stringResource(R.string.lock_wallpaper_same),
             stringResource(R.string.lock_wallpaper_same_hint),
@@ -213,7 +268,7 @@ internal fun LockScreenPage(vm: LauncherViewModel, actions: HomeActions) {
         ChoiceItem(Icons.Rounded.Schedule, stringResource(R.string.lock_clock_face), null, faces, lock.face) {
             update { current -> current.copy(face = it) }
         }
-        val format: (Float) -> String = { context.getString(R.string.lock_percent, (it * 100).roundToInt()) }
+        val format: (Float) -> String = { context.uiString(R.string.lock_percent, (it * 100).roundToInt()) }
         SliderItem(Icons.Rounded.SwapHoriz, stringResource(R.string.lock_clock_width), lock.width, 0.6f..1.2f, format) {
             update { current -> current.copy(width = it) }
         }

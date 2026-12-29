@@ -2,7 +2,14 @@
 
 package com.example.expressivelauncher.ui.settings
 
+import com.example.expressivelauncher.ui.LocalSettings
+import com.example.expressivelauncher.data.effectiveDockIconScale
+import com.example.expressivelauncher.data.effectiveHomeIconScale
+
 import android.os.Build
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import com.example.expressivelauncher.ui.components.previewGlassDock
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +21,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
+import com.example.expressivelauncher.ui.components.GlassSegments
+import com.example.expressivelauncher.ui.components.segmentTextStyle
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -39,6 +51,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.example.expressivelauncher.ui.components.glassDockShape
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -51,7 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -61,7 +74,10 @@ import com.example.expressivelauncher.LauncherViewModel
 import com.example.expressivelauncher.R
 import com.example.expressivelauncher.data.ColorSource
 import com.example.expressivelauncher.data.GlassIconStyle
+import com.example.expressivelauncher.data.withIconShape
 import com.example.expressivelauncher.data.IconHighlight
+import com.example.expressivelauncher.data.GLASS_ICON_PACK
+import com.example.expressivelauncher.data.LauncherStyle
 import com.example.expressivelauncher.data.Settings
 import com.example.expressivelauncher.data.ThemeMode
 import com.example.expressivelauncher.ui.components.toComposeShape
@@ -80,13 +96,17 @@ val dynamicColorSupported: Boolean get() = Build.VERSION.SDK_INT >= Build.VERSIO
 @Composable
 fun ThemesPage(vm: LauncherViewModel) {
     val s by vm.settings.collectAsState()
-    val switch = rememberThemeSwitch()
     ThemeCarousel(LauncherThemes.of(s.style)) { spec ->
-        vm.updateSettings { it.copy(style = spec.style) }
+        vm.updateSettings {
+            it.copy(
+                style = spec.style,
+                font = if (it.fontCustomized) it.font else com.example.expressivelauncher.data.defaultFontFor(spec.style),
+            )
+        }
     }
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        SettingsSection(if (LauncherThemes.of(s.style).glass) null else stringResource(R.string.appearance_mode)) { ThemeModeItem(vm) }
         ThemeOptionsSection(vm, LauncherThemes.of(s.style))
-        SettingsSection(stringResource(R.string.appearance_mode)) { ThemeModeItem(vm) }
     }
 }
 
@@ -97,7 +117,9 @@ fun ThemesPage(vm: LauncherViewModel) {
 @Composable
 fun MiniDesktop(spec: ThemeSpec, s: Settings, modifier: Modifier = Modifier) {
     val cs = MaterialTheme.colorScheme
-    val wall = com.example.expressivelauncher.ui.components.CustomWallpaper.image
+    val wall = if (s.customWallpaper) com.example.expressivelauncher.ui.components.CustomWallpaper.image
+        else if (spec.glass) com.example.expressivelauncher.ui.components.WallpaperBlur.clear?.image else null
+    val card = remember { androidx.compose.runtime.mutableStateOf(IntSize.Zero) }
     val outer = when {
         spec.uniformCorner != null -> RoundedCornerShape(spec.uniformCorner)
         spec.glass -> RoundedCornerShape(24.dp)
@@ -112,6 +134,7 @@ fun MiniDesktop(spec: ThemeSpec, s: Settings, modifier: Modifier = Modifier) {
     Box(
         modifier
             .clip(outer)
+            .onSizeChanged { card.value = it }
             .background(fallbackBg)
             .border(0.75.dp, cs.outlineVariant.copy(alpha = 0.35f), outer),
     ) {
@@ -135,7 +158,8 @@ fun MiniDesktop(spec: ThemeSpec, s: Settings, modifier: Modifier = Modifier) {
         MiniClock(spec, darkBackdrop, Modifier.align(Alignment.TopStart).padding(start = 14.dp, top = 10.dp))
         val columns = s.columns.coerceIn(4, 5)
         val glyphs = listOf(Icons.Rounded.Call, Icons.Rounded.Email, Icons.Rounded.PhotoCamera, Icons.Rounded.MusicNote, Icons.Rounded.Map)
-        val iconSize = (26f * s.iconScale).coerceIn(22f, if (spec.accentChrome) 26f else 30f).dp
+        val iconSize = (26f * s.effectiveHomeIconScale).coerceIn(22f, if (spec.accentChrome) 26f else 30f).dp
+        val dockIconSize = (26f * s.effectiveDockIconScale).coerceIn(22f, if (spec.accentChrome) 26f else 30f).dp
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(7.dp),
@@ -145,7 +169,7 @@ fun MiniDesktop(spec: ThemeSpec, s: Settings, modifier: Modifier = Modifier) {
                     MiniIcon(spec, s, i, glyphs[i % glyphs.size], iconSize)
                 }
             }
-            if (s.showDock) MiniDock(spec, s, columns.coerceAtMost(4), iconSize, glyphs)
+            if (s.showDock) MiniDock(spec, s, columns.coerceAtMost(4), dockIconSize, glyphs, wall, card.value)
         }
     }
 }
@@ -176,7 +200,7 @@ private fun MiniIcon(spec: ThemeSpec, s: Settings, index: Int, glyph: ImageVecto
     val bg: Color
     val fg: Color
     when {
-        spec.glass -> { shape = RoundedCornerShape(size * 0.3f); bg = Color.White.copy(alpha = 0.22f); fg = Color.White }
+        spec.glass -> { shape = s.glassIconShape.toComposeShape(); bg = Color.White.copy(alpha = 0.22f); fg = Color.White }
         // Lite: как значки стокового Pixel — белые круги с цветным рисунком
         spec.lite -> {
             shape = CircleShape; bg = Color.White
@@ -191,7 +215,7 @@ private fun MiniIcon(spec: ThemeSpec, s: Settings, index: Int, glyph: ImageVecto
     }
     Box(
         Modifier.size(size).clip(shape).background(bg)
-            .then(if (spec.glass) Modifier.border(1.dp, Color.White.copy(alpha = 0.45f), shape) else Modifier),
+            .then(if (spec.glass) Modifier.border(1.dp, Color.White.copy(alpha = 0.45f * LocalSettings.current.glassHighlightStrength), shape) else Modifier),
         contentAlignment = Alignment.Center,
     ) {
         Icon(glyph, null, tint = fg, modifier = Modifier.size(size * 0.55f))
@@ -199,7 +223,10 @@ private fun MiniIcon(spec: ThemeSpec, s: Settings, index: Int, glyph: ImageVecto
 }
 
 @Composable
-private fun MiniDock(spec: ThemeSpec, s: Settings, count: Int, iconSize: Dp, glyphs: List<ImageVector>) {
+private fun MiniDock(
+    spec: ThemeSpec, s: Settings, count: Int, iconSize: Dp, glyphs: List<ImageVector>,
+    wallpaper: androidx.compose.ui.graphics.ImageBitmap?, card: IntSize,
+) {
     val cs = MaterialTheme.colorScheme
     val ac = accentColors()
     if (spec.accentChrome) {
@@ -231,22 +258,22 @@ private fun MiniDock(spec: ThemeSpec, s: Settings, count: Int, iconSize: Dp, gly
         return
     }
     val shape = when {
+        spec.glass && s.glassDockAuto -> s.glassDockShape()
         spec.uniformCorner != null -> RoundedCornerShape(spec.uniformCorner)
         else -> RoundedCornerShape(50)
     }
-    val bg = when {
-        spec.glass -> Brush.verticalGradient(listOf(Color.White.copy(alpha = 0.34f), Color.White.copy(alpha = 0.16f)))
-        // Lite: у дока нет панели, значки прямо на обоях — как на рабочем столе в этой теме
-        spec.lite -> Brush.verticalGradient(listOf(Color.Transparent, Color.Transparent))
-        else -> Brush.verticalGradient(listOf(cs.surfaceContainerHigh, cs.surfaceContainerHigh))
+    val dock = Modifier.fillMaxWidth().clip(shape)
+    val background = when {
+        spec.glass -> dock.previewGlassDock(s, shape, wallpaper, card, 8.dp)
+        spec.lite -> dock
+        else -> dock.background(cs.surfaceContainerHigh)
     }
     Row(
-        Modifier.fillMaxWidth().clip(shape).background(bg)
-            .then(if (spec.glass) Modifier.border(1.dp, Color.White.copy(alpha = 0.5f), shape) else Modifier)
+        background
             .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        for (i in 0 until count) MiniIcon(spec, s, i + 3, glyphs[(i + 3) % glyphs.size], iconSize * 0.85f)
+        for (i in 0 until count) MiniIcon(spec, s, i + 3, glyphs[(i + 3) % glyphs.size], if (spec.glass) iconSize else iconSize * 0.85f)
     }
 }
 
@@ -255,7 +282,7 @@ private fun MiniDock(spec: ThemeSpec, s: Settings, count: Int, iconSize: Dp, gly
 fun ThemeModeItem(vm: LauncherViewModel) {
     val s by vm.settings.collectAsState()
     val switch = rememberThemeSwitch()
-    ChoiceItem(
+    SegmentChoice(
         Icons.Rounded.Contrast, stringResource(R.string.appearance_mode), null,
         listOf(
             ThemeMode.SYSTEM to stringResource(R.string.theme_system),
@@ -317,6 +344,10 @@ fun ThemeOptionsSection(vm: LauncherViewModel, spec: ThemeSpec) {
             SliderItem(Icons.Rounded.Opacity, stringResource(R.string.glass_transparency), 1f - s.glassOpacity, 0.2f..0.85f, { "${(it * 100).roundToInt()}%" }, steps = 12) { v ->
                 upd { it.copy(glassOpacity = 1f - v) }
             }
+            SliderItem(Icons.Rounded.WaterDrop, stringResource(R.string.highlight_strength), s.glassHighlightStrength,
+                0.2f..1.2f, { "${(it * 100).roundToInt()}%" }, steps = 9) { v ->
+                upd { it.copy(glassHighlightStrength = v) }
+            }
         }
         if (ThemeOption.DYNAMIC_COLOR in spec.options || ThemeOption.ACCENT in spec.options) DynamicColorItems(vm)
         if (ThemeOption.GLOW in spec.options) {
@@ -338,41 +369,78 @@ fun ThemeOptionsSection(vm: LauncherViewModel, spec: ThemeSpec) {
         if (spec.lite) InfoItem(stringResource(R.string.theme_lite_info))
     }
     if (ThemeOption.GLASS_ICONS in spec.options) {
-        // Отдельный раздел «Иконки»: блики, их сила, стиль, маска и набор значков
+        // Отдельный раздел «Иконки»: блики, стиль, маска и набор значков
         SettingsSection(stringResource(R.string.glass_icons_section)) {
-            ChoiceItem(
-                Icons.Rounded.WaterDrop, stringResource(R.string.icon_highlights), stringResource(R.string.icon_highlights_hint),
-                listOf(
-                    IconHighlight.OFF to stringResource(R.string.highlight_off),
-                    IconHighlight.CORNERS to stringResource(R.string.highlight_corners),
-                    IconHighlight.FULL to stringResource(R.string.highlight_full),
-                ),
-                s.glassIconHighlight,
-            ) { v -> upd { it.copy(glassIconHighlight = v) } }
-            if (s.glassIconHighlight != IconHighlight.OFF) {
-                SliderItem(Icons.Rounded.WaterDrop, stringResource(R.string.highlight_strength), s.glassHighlightStrength, 0.2f..1.2f, { "${(it * 100).roundToInt()}%" }, steps = 9) { v ->
-                    upd { it.copy(glassHighlightStrength = v) }
-                }
-            }
-            ChoiceItem(
-                Icons.Rounded.Palette, stringResource(R.string.glass_icon_style), null,
-                listOf(
-                    GlassIconStyle.NORMAL to stringResource(R.string.icon_style_normal),
-                    GlassIconStyle.CLEAR to stringResource(R.string.icon_style_clear),
-                    GlassIconStyle.TINTED to stringResource(R.string.icon_style_tinted),
-                ),
-                s.glassIconStyle,
-            ) { v -> upd { it.copy(glassIconStyle = v) } }
+            GlassIconChoices(vm)
             GroupItem {
                 Column(Modifier.padding(top = 12.dp)) {
                     Text(
                         stringResource(R.string.icon_mask), Modifier.padding(horizontal = 16.dp),
                         style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface,
                     )
-                    ShapePicker(s.glassIconShape) { v -> upd { it.copy(glassIconShape = v) } }
+                    ShapePicker(s.glassIconShape) { v -> upd { it.withIconShape(LauncherStyle.LIQUID_GLASS, v) } }
                 }
             }
             IconPackPicker(vm)
+        }
+    }
+}
+
+@Composable
+internal fun GlassIconChoices(vm: LauncherViewModel) {
+    val s by vm.settings.collectAsState()
+    fun upd(f: (Settings) -> Settings) = vm.updateSettings(f)
+    SegmentChoice(
+        Icons.Rounded.Palette, stringResource(R.string.glass_icon_style), null,
+        listOf(
+            GlassIconStyle.NORMAL to stringResource(R.string.icon_style_normal),
+            GlassIconStyle.CLEAR to stringResource(R.string.icon_style_clear),
+            GlassIconStyle.TINTED to stringResource(R.string.icon_style_tinted),
+        ),
+        s.glassIconStyle,
+    ) { v -> upd { it.copy(glassIconStyle = v) } }
+    SegmentChoice(
+        Icons.Rounded.WaterDrop, stringResource(R.string.icon_highlights), stringResource(R.string.icon_highlights_hint),
+        listOf(
+            IconHighlight.OFF to stringResource(R.string.highlight_off),
+            IconHighlight.CORNERS to stringResource(R.string.highlight_corners),
+            IconHighlight.FULL to stringResource(R.string.glass_outline),
+        ),
+        s.glassIconHighlight,
+    ) { v -> upd { it.copy(glassIconHighlight = v) } }
+}
+
+/** Use the library gesture only for short choices that fit without shrinking the text. */
+@Composable
+private fun <T> SegmentChoice(
+    icon: ImageVector, title: String, hint: String?, options: List<Pair<T, String>>, selected: T, onSelect: (T) -> Unit,
+) {
+    val index = options.indexOfFirst { it.first == selected }
+    if (!com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass || index < 0) {
+        ChoiceItem(icon, title, hint, options, selected, onSelect)
+        return
+    }
+    val cs = MaterialTheme.colorScheme
+    val dark = cs.surface.luminance() < 0.5f
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val slot = (maxWidth - 32.dp) / options.size - 8.dp
+        val labels = options.map { it.second }
+        if (labels.any { measurer.measure(it, style = segmentTextStyle, softWrap = false).size.width > with(density) { slot.toPx() } }) {
+            ChoiceItem(icon, title, hint, options, selected, onSelect)
+        } else {
+            GroupItem {
+                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(title, Modifier.padding(horizontal = 4.dp), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                    GlassSegments(
+                        labels, index, { onSelect(options[it].first) },
+                        surface = if (dark) Color(0xFF303033) else Color(0xFFF0F0F4),
+                        ink = cs.onSurface, dark = dark, allowPageScroll = true,
+                        modifier = Modifier.fillMaxWidth().height(with(density) { maxOf(54.dp, 18.sp.toDp() + 28.dp) }),
+                    )
+                }
+            }
         }
     }
 }
@@ -382,11 +450,7 @@ private fun InfoItem(text: String) {
     GroupItem { Box(Modifier.padding(12.dp)) { InfoCard(Icons.Rounded.Palette, text) } }
 }
 
-/**
- * Выбор набора значков (icon pack формата ADW / Nova / Lawnchair, appfilter.xml). Наборы ищутся среди
- * установленных приложений; значков Apple в лаунчере нет — набор в стиле iOS 26 ставится из Google Play.
- * Приложения, которых нет в наборе, получают обычный значок с маской темы.
- */
+/** Встроенный набор Liquid Glass и установленные наборы значков. */
 @Composable
 fun IconPackPicker(vm: LauncherViewModel) {
     val s by vm.settings.collectAsState()
@@ -394,13 +458,18 @@ fun IconPackPicker(vm: LauncherViewModel) {
     val repo = com.example.expressivelauncher.ui.LocalRepo.current
     val context = androidx.compose.ui.platform.LocalContext.current
     androidx.compose.runtime.LaunchedEffect(Unit) { repo.refreshThemes() }
-    val packs = themes.filter { it.id.startsWith("pack:") }
-    fun select(id: String) = vm.updateSettings { it.copy(iconTheme = id) }
+    val packs = themes.filter { it.id.startsWith("pack:") || it.id == s.activeIconTheme }
+    fun select(id: String) = vm.updateSettings { it.withIconTheme(id) }
+    if (s.style == LauncherStyle.LIQUID_GLASS) {
+        GroupItem(onClick = { select(GLASS_ICON_PACK) }) {
+            PackRow(stringResource(R.string.glass_pack_name), s.activeIconTheme == GLASS_ICON_PACK)
+        }
+    }
     GroupItem(onClick = { select("") }) {
-        PackRow(stringResource(R.string.icon_theme_system), s.iconTheme.isEmpty())
+        PackRow(stringResource(R.string.icon_theme_system), s.activeIconTheme.isEmpty())
     }
     for (p in packs) {
-        GroupItem(onClick = { select(p.id) }) { PackRow(p.name, s.iconTheme == p.id) }
+        GroupItem(onClick = { select(p.id) }) { PackRow(p.name, s.activeIconTheme == p.id) }
     }
     ActionItem(
         Icons.Rounded.Search, stringResource(R.string.icon_pack_find), stringResource(R.string.icon_pack_find_hint),
@@ -469,8 +538,11 @@ fun LauncherWallpaperItems(vm: LauncherViewModel) {
         }
         Unit
     }
+    val needsImage = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass && Build.VERSION.SDK_INT >= 33 &&
+        !(s.customWallpaper && hasFile) && com.example.expressivelauncher.ui.components.WallpaperBlur.clear == null
     ToggleItem(
-        Icons.Rounded.Wallpaper, stringResource(R.string.custom_wallpaper), stringResource(R.string.custom_wallpaper_hint),
+        Icons.Rounded.Wallpaper, stringResource(R.string.custom_wallpaper),
+        stringResource(if (needsImage) R.string.dock_wallpaper_hint else R.string.custom_wallpaper_hint),
         s.customWallpaper && hasFile,
     ) { on ->
         if (on && !hasFile) launchPicker() else {

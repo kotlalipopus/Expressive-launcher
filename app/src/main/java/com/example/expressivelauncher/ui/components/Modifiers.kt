@@ -24,15 +24,31 @@ fun Modifier.bouncyClickable(
     onClick: (Rect) -> Unit,
     onLongClick: ((Rect) -> Unit)? = null,
 ): Modifier {
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val bounds = remember { arrayOf(Rect.Zero) }
+    val haptics = com.example.expressivelauncher.ui.LocalHaptics.current
+    if (fx.minimalAnim) {
+        return this
+            .onGloballyPositioned { bounds[0] = it.boundsInRoot() }
+            .combinedClickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                hapticFeedbackEnabled = false,
+                onClick = { onClick(bounds[0]) },
+                onLongClick = onLongClick?.let { l -> { haptics.play(HapticKind.HEAVY, HapticGroup.TOUCH); l(bounds[0]) } },
+            )
+    }
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.9f else 1f,
-        animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
+        targetValue = if (pressed) (if (fx.lightAnim) 0.94f else 0.9f) else 1f,
+        animationSpec = if (fx.lightAnim) {
+            androidx.compose.animation.core.tween(85, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+        } else {
+            MaterialTheme.motionScheme.fastSpatialSpec()
+        },
         label = "press",
     )
-    val bounds = remember { arrayOf(Rect.Zero) }
-    val haptics = com.example.expressivelauncher.ui.LocalHaptics.current
     return this
         .onGloballyPositioned { bounds[0] = it.boundsInRoot() }
         .graphicsLayer { scaleX = scale; scaleY = scale }
@@ -52,6 +68,7 @@ fun Modifier.bouncyClickable(
  */
 @Composable
 fun Modifier.accentGlow(shape: androidx.compose.ui.graphics.Shape, scale: Float = 1f): Modifier {
+    if (com.example.expressivelauncher.ui.LocalFx.current.lite) return this
     val strength = com.example.expressivelauncher.ui.LocalSettings.current.glowStrength * scale
     if (!com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.accentChrome || strength <= 0.01f) return this
     val color = MaterialTheme.colorScheme.primary

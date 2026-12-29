@@ -223,6 +223,31 @@ fun Modifier.homeItemMotion(
     nx: Float = 0f,
     ny: Float = 0f,
 ): Modifier {
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    if (fx.minimalAnim) {
+        return graphicsLayer {
+            alpha = if (hidden()) 0f else 1f
+        }
+    }
+    if (fx.lightAnim) {
+        val press by animateFloatAsState(
+            if (pressed) 0.93f else 1f,
+            androidx.compose.animation.core.tween(85, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            label = "pressLight",
+        )
+        return graphicsLayer {
+            wave.applyTo(
+                scope = this,
+                order = order,
+                row = row,
+                nx = nx,
+                ny = ny,
+                baseScale = press,
+                concealed = hidden(),
+            )
+            alpha *= iconAlpha()
+        }
+    }
     val press by animateFloatAsState(if (pressed) 0.86f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "press")
     val spatial = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
     val land = remember { Animatable(1f) }
@@ -305,8 +330,16 @@ fun Modifier.homeDeckMotion(wave: WakeWave): Modifier = graphicsLayer {
  */
 @Composable
 fun Modifier.animatedCell(target: Offset, landingFrom: (() -> Offset)?, landingKey: Any?): Modifier {
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    if (fx.minimalAnim) {
+        return offset { IntOffset(target.x.roundToInt(), target.y.roundToInt()) }
+    }
     val pos = remember { Animatable(target, Offset.VectorConverter) }
-    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Offset>()
+    val spec: androidx.compose.animation.core.AnimationSpec<Offset> = if (fx.lightAnim) {
+        androidx.compose.animation.core.tween(150, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+    } else {
+        MaterialTheme.motionScheme.defaultSpatialSpec()
+    }
     val handled = remember { arrayOfNulls<Any>(1) }
     LaunchedEffect(target, landingKey) {
         if (landingKey != null && handled[0] !== landingKey && landingFrom != null) {
@@ -321,19 +354,33 @@ fun Modifier.animatedCell(target: Offset, landingFrom: (() -> Offset)?, landingK
 /** Появление с задержкой по порядку. Только для обычных колонок: в ленивых списках повторялось бы при прокрутке. */
 @Composable
 fun Modifier.staggerIn(order: Int, stepMs: Long = 45L): Modifier {
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    if (fx.minimalAnim) return this
+    val light = fx.lightAnim
     val progress = remember { Animatable(0f) }
-    val spec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>()
+    val spec: androidx.compose.animation.core.AnimationSpec<Float> = if (light) {
+        androidx.compose.animation.core.tween(140, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+    } else {
+        MaterialTheme.motionScheme.defaultSpatialSpec()
+    }
     LaunchedEffect(Unit) {
-        delay(order.coerceAtMost(MAX_ORDER) * stepMs)
+        val effStep = if (light) minOf(stepMs, 16L) else stepMs
+        val capOrder = if (light) order.coerceAtMost(5) else order.coerceAtMost(MAX_ORDER)
+        delay(capOrder * effStep)
         progress.animateTo(1f, spec)
     }
     return graphicsLayer {
         val v = progress.value
-        val scale = 0.92f + 0.08f * v
-        scaleX = scale
-        scaleY = scale
+        if (!light) {
+            val scale = 0.92f + 0.08f * v
+            scaleX = scale
+            scaleY = scale
+        }
         alpha = v.coerceIn(0f, 1f)
-        translationY = (1f - v) * 24.dp.toPx()
+        translationY = (1f - v) * (if (light) 10.dp else 24.dp).toPx()
+        compositingStrategy = if (v < 0.999f) {
+            androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+        } else androidx.compose.ui.graphics.CompositingStrategy.Auto
     }
 }
 
@@ -482,6 +529,8 @@ private fun rippleOriginOffset(origin: UnlockRippleOrigin, width: Float, height:
  */
 @Composable
 fun PixelUnlockOverlay(wave: WakeWave, modifier: Modifier = Modifier) {
+    val t = wave.time
+    if (wave.style != HomeOpenAnim.PIXEL || t >= 1f || t <= 0f) return
     val cs = MaterialTheme.colorScheme
     val tint = androidx.compose.ui.graphics.lerp(
         cs.primary,
@@ -493,8 +542,6 @@ fun PixelUnlockOverlay(wave: WakeWave, modifier: Modifier = Modifier) {
         remember { runCatching { android.graphics.RuntimeShader(PIXEL_UNLOCK_AGSL) }.onFailure { android.util.Log.e("PixelUnlock", "AGSL compile failed", it) }.getOrNull() }
     } else null
     val paint = remember { android.graphics.Paint() }
-    val t = wave.time
-    if (wave.style != HomeOpenAnim.PIXEL || t >= 1f || t <= 0f) return
     if (android.os.Build.VERSION.SDK_INT >= 33 && shader != null) {
         androidx.compose.foundation.Canvas(modifier) {
             val p = wave.time

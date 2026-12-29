@@ -90,6 +90,7 @@ import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import com.example.expressivelauncher.ui.components.GlassDepth
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -105,7 +106,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.Layout
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.example.expressivelauncher.LauncherViewModel
@@ -163,27 +164,38 @@ fun <T : Any> AnimatedAnchoredMenu(target: T?, anchor: (T) -> Rect, screen: Size
     val a = anchor(shown)
     val origin = TransformOrigin((a.center.x / screen.width).coerceIn(0f, 1f), (a.center.y / screen.height).coerceIn(0f, 1f))
     val motion = MaterialTheme.motionScheme
+    val fx = LocalFx.current
     val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
     AnimatedVisibility(
         visible = target != null,
-        // В Liquid Glass — сочный упругий spring-морфинг прямо из значка приложения!
-        enter = if (glass) {
-            scaleIn(
+        // В облегчённом энергосбережении — плавный быстрый scale+fade из значка без пружины; в минимальном — только fade
+        enter = when {
+            fx.minimalAnim -> fadeIn(androidx.compose.animation.core.tween(90))
+            fx.lightAnim -> scaleIn(
+                androidx.compose.animation.core.tween(150, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate),
+                initialScale = 0.88f,
+                transformOrigin = origin,
+            ) + fadeIn(androidx.compose.animation.core.tween(120))
+            glass -> scaleIn(
                 androidx.compose.animation.core.spring(dampingRatio = 0.90f, stiffness = 390f),
                 initialScale = 0.78f,
                 transformOrigin = origin,
             ) + fadeIn(androidx.compose.animation.core.tween(150))
-        } else {
-            scaleIn(motion.defaultSpatialSpec(), initialScale = 0.84f, transformOrigin = origin) + fadeIn(motion.fastEffectsSpec())
+            else -> scaleIn(motion.defaultSpatialSpec(), initialScale = 0.84f, transformOrigin = origin) + fadeIn(motion.fastEffectsSpec())
         },
-        exit = if (glass) {
-            scaleOut(
+        exit = when {
+            fx.minimalAnim -> fadeOut(androidx.compose.animation.core.tween(70))
+            fx.lightAnim -> scaleOut(
+                androidx.compose.animation.core.tween(120, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedAccelerate),
+                targetScale = 0.90f,
+                transformOrigin = origin,
+            ) + fadeOut(androidx.compose.animation.core.tween(100))
+            glass -> scaleOut(
                 androidx.compose.animation.core.tween(170, easing = androidx.compose.animation.core.FastOutLinearInEasing),
                 targetScale = 0.78f,
                 transformOrigin = origin,
             ) + fadeOut(androidx.compose.animation.core.tween(140))
-        } else {
-            scaleOut(motion.fastSpatialSpec(), targetScale = 0.84f, transformOrigin = origin) + fadeOut(motion.fastEffectsSpec())
+            else -> scaleOut(motion.fastSpatialSpec(), targetScale = 0.84f, transformOrigin = origin) + fadeOut(motion.fastEffectsSpec())
         },
     ) {
         AnchoredBox(a) { content(shown) }
@@ -211,7 +223,7 @@ private fun ExpressiveMenu(groups: List<List<MenuEntry>>) {
     val cs = MaterialTheme.colorScheme
     val s = LocalSettings.current
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
-    val panelBlur = spec.accentChrome && s.blurEverywhere
+    val panelBlur = !LocalFx.current.lite && spec.accentChrome && s.blurEverywhere
     Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 200.dp, max = 300.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(MenuGroupGap)) {
         filled.forEachIndexed { gi, entries ->
             // Liquid Glass — стеклянные группы меню; Expressive с «Размытие везде» — размытие прямо на самой панели меню
@@ -322,7 +334,7 @@ fun ItemMenu(
                 }
                 ItemType.FOLDER -> {
                     add(MenuEntry(stringResource(R.string.menu_open), Icons.AutoMirrored.Rounded.OpenInNew) { onOpenFolder(item.id); onDismiss() })
-                    if (!item.inDock) add(
+                    if (!settings.lockLayout && !item.inDock) add(
                         MenuEntry(
                             stringResource(if (item.largeFolder) R.string.folder_make_small else R.string.folder_make_large),
                             Icons.Rounded.Tune,
@@ -341,7 +353,7 @@ fun ItemMenu(
                 }
             }
             addAll(shortcuts)
-            add(MenuEntry(stringResource(R.string.menu_remove), Icons.Rounded.Close, destructive = true) { vm.removeItem(item.id); onDismiss() })
+            if (!settings.lockLayout) add(MenuEntry(stringResource(R.string.menu_remove), Icons.Rounded.Close, destructive = true) { vm.removeItem(item.id); onDismiss() })
             if (item.type == ItemType.APP && app != null && !app.isSystem) {
                 add(MenuEntry(stringResource(R.string.menu_uninstall), Icons.Rounded.RemoveCircleOutline, destructive = true) { repo.uninstall(app); onDismiss() })
             }
@@ -373,13 +385,13 @@ fun ItemMenu(
         when (item.type) {
             ItemType.APP -> if (app != null) {
                 add(MenuEntry(stringResource(R.string.menu_app_info), Icons.Rounded.Info) { repo.openAppInfo(app, null); onDismiss() })
-                if (!item.inDock) add(MenuEntry(stringResource(R.string.menu_to_dock), Icons.Rounded.Home) { vm.moveToDock(item.id); onDismiss() })
+                if (!settings.lockLayout && !item.inDock) add(MenuEntry(stringResource(R.string.menu_to_dock), Icons.Rounded.Home) { vm.moveToDock(item.id); onDismiss() })
                 addAll(overrides)
             }
             ItemType.FOLDER -> {
                 add(MenuEntry(stringResource(R.string.menu_open), Icons.AutoMirrored.Rounded.OpenInNew) { onOpenFolder(item.id); onDismiss() })
                 // Размер папки: обычная 1×1 или большая 2×2 с сеткой 3×3 в миниатюре (в доке — только обычная)
-                if (!item.inDock) add(MenuEntry(
+                if (!settings.lockLayout && !item.inDock) add(MenuEntry(
                     stringResource(if (item.largeFolder) R.string.folder_make_small else R.string.folder_make_large),
                     Icons.Rounded.Tune,
                 ) { vm.setFolderSize(item.id, !item.largeFolder); onDismiss() })
@@ -388,17 +400,19 @@ fun ItemMenu(
                 if (onConfigureWidget != null && vm.widgets.canReconfigure(item.widgetId)) {
                     add(MenuEntry(stringResource(R.string.menu_reconfigure_widget), Icons.Rounded.Settings) { onConfigureWidget(item.widgetId); onDismiss() })
                 }
-                val w = stringResource(R.string.widget_width)
-                val h = stringResource(R.string.widget_height)
-                add(MenuEntry(custom = { ResizeRow(w, { vm.resizeWidget(item.id, -1, 0) }, { vm.resizeWidget(item.id, 1, 0) }) }))
-                add(MenuEntry(custom = { ResizeRow(h, { vm.resizeWidget(item.id, 0, -1) }, { vm.resizeWidget(item.id, 0, 1) }) }))
+                if (!settings.lockLayout) {
+                    val w = stringResource(R.string.widget_width)
+                    val h = stringResource(R.string.widget_height)
+                    add(MenuEntry(custom = { ResizeRow(w, { vm.resizeWidget(item.id, -1, 0) }, { vm.resizeWidget(item.id, 1, 0) }) }))
+                    add(MenuEntry(custom = { ResizeRow(h, { vm.resizeWidget(item.id, 0, -1) }, { vm.resizeWidget(item.id, 0, 1) }) }))
+                }
             }
             ItemType.CLOCK -> Unit
         }
         if (onResize != null) {
             add(MenuEntry(stringResource(R.string.menu_resize), Icons.Rounded.Tune) { onDismiss(); onResize() })
         }
-        if (onSelect != null && (item.type == ItemType.APP || item.type == ItemType.FOLDER)) {
+        if (!settings.lockLayout && onSelect != null && (item.type == ItemType.APP || item.type == ItemType.FOLDER)) {
             add(MenuEntry(stringResource(R.string.menu_select_more), Icons.Rounded.SelectAll) { onDismiss(); onSelect() })
         }
     }
@@ -407,7 +421,7 @@ fun ItemMenu(
         if (item.type == ItemType.APP && app != null && !app.isSystem) {
             add(MenuEntry(stringResource(R.string.menu_uninstall), Icons.Rounded.Delete, destructive = true) { repo.uninstall(app); onDismiss() })
         }
-        add(MenuEntry(stringResource(R.string.menu_remove), Icons.Rounded.Close, destructive = true) { vm.removeItem(item.id); onDismiss() })
+        if (!settings.lockLayout) add(MenuEntry(stringResource(R.string.menu_remove), Icons.Rounded.Close, destructive = true) { vm.removeItem(item.id); onDismiss() })
     }
     ExpressiveMenu(listOf(shortcuts, main, danger))
 }
@@ -490,6 +504,7 @@ private fun LiquidContextMenu(
     val shape = RoundedCornerShape(28.dp)
 
     LiquidSurface(
+        depth = GlassDepth.CONTEXT_MENU,
         shape = shape,
         color = bg,
         alpha = 0.66f,
@@ -668,9 +683,9 @@ fun AnimatedVisibilityScope.HomeMenu(
     vm: LauncherViewModel,
     anchor: Offset,
     onDismiss: () -> Unit,
+    onFreeLayout: () -> Unit,
     onWidgets: () -> Unit,
     onWallpaper: () -> Unit,
-    onApps: () -> Unit,
     onSettings: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -704,10 +719,10 @@ fun AnimatedVisibilityScope.HomeMenu(
         AnchoredBox(Rect(anchor, 1f)) {
             LawnchairHomeMenu(
                 vm = vm,
+                onFreeLayout = onFreeLayout,
                 onDismiss = onDismiss,
                 onWallpaper = onWallpaper,
                 onWidgets = onWidgets,
-                onApps = onApps,
                 onSettings = onSettings,
                 modifier = pop,
             )
@@ -720,7 +735,7 @@ fun AnimatedVisibilityScope.HomeMenu(
     )
     Box(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.navigationBars), contentAlignment = Alignment.BottomCenter) {
         if (spec.accentChrome) {
-            AccentHomeMenu(onWidgets, onWallpaper, onSettings, Modifier.padding(horizontal = 12.dp, vertical = 4.dp).widthIn(max = 480.dp).fillMaxWidth().then(slide))
+            AccentHomeMenu(onWidgets, onWallpaper, onSettings, onFreeLayout, Modifier.padding(horizontal = 12.dp, vertical = 4.dp).widthIn(max = 480.dp).fillMaxWidth().then(slide))
             return@Box
         }
         ThemedSurface(
@@ -732,6 +747,14 @@ fun AnimatedVisibilityScope.HomeMenu(
         ) {
             // Liquid Glass: три одинаковые стеклянные плитки, как в iOS; в Lite главная — крупнее и залита цветом
             val glassTheme = spec.glass
+            Column {
+                if (!s.lockLayout) {
+                    androidx.compose.material3.TextButton(onClick = onFreeLayout, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.Edit, null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.free_layout))
+                    }
+                }
             Row(Modifier.padding(12.dp).height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HomeMenuTile(
                     Icons.Rounded.Widgets, stringResource(R.string.home_widgets), cs.primary, cs.onPrimary,
@@ -749,6 +772,7 @@ fun AnimatedVisibilityScope.HomeMenu(
                     modifier = Modifier.weight(1f).fillMaxHeight().staggerIn(2),
                 )
             }
+            }
         }
     }
 }
@@ -761,10 +785,10 @@ fun AnimatedVisibilityScope.HomeMenu(
 @Composable
 private fun LawnchairHomeMenu(
     vm: LauncherViewModel,
+    onFreeLayout: () -> Unit,
     onDismiss: () -> Unit,
     onWallpaper: () -> Unit,
     onWidgets: () -> Unit,
-    onApps: () -> Unit,
     onSettings: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -776,7 +800,7 @@ private fun LawnchairHomeMenu(
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
     val appliedMsg = stringResource(R.string.wallpaper_applied)
     // Цвет и поведение размытия самой панели — точно такие же, как в ExpressiveMenu при удержании приложения
-    val panelBlur = spec.accentChrome && s.blurEverywhere
+    val panelBlur = !LocalFx.current.lite && spec.accentChrome && s.blurEverywhere
     val panelColor = cs.surfaceContainerLow
     val ink = cs.onSurface
     val iconTint = cs.onSurfaceVariant
@@ -919,9 +943,9 @@ private fun LawnchairHomeMenu(
         }
 
         // Остальные пункты — отдельными карточками с прозрачными зазорами между ними
-        val separateRows = listOf(
+        val separateRows = listOfNotNull(
+            if (!s.lockLayout) Triple(Icons.Rounded.Edit, R.string.free_layout, onFreeLayout) else null,
             Triple(Icons.Rounded.Widgets, R.string.home_widgets, onWidgets),
-            Triple(Icons.Rounded.Apps, R.string.home_menu_apps_list, onApps),
             Triple(Icons.Rounded.Settings, R.string.home_settings, onSettings),
         )
         separateRows.forEachIndexed { idx, (icon, labelRes, act) ->
@@ -947,7 +971,7 @@ private fun LawnchairHomeMenu(
  * высота 72 dp, значок 28 dp, подпись titleLarge.
  */
 @Composable
-private fun AccentHomeMenu(onWidgets: () -> Unit, onWallpaper: () -> Unit, onSettings: () -> Unit, modifier: Modifier) {
+private fun AccentHomeMenu(onWidgets: () -> Unit, onWallpaper: () -> Unit, onSettings: () -> Unit, onFreeLayout: () -> Unit, modifier: Modifier) {
     val ac = accentColors()
     val shape = RoundedCornerShape(36.dp)
     val s = LocalSettings.current
@@ -961,7 +985,8 @@ private fun AccentHomeMenu(onWidgets: () -> Unit, onWallpaper: () -> Unit, onSet
             .padding(8.dp),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            val items = listOf(
+            val items = listOfNotNull(
+                if (!LocalSettings.current.lockLayout) Triple(Icons.Rounded.Edit, R.string.free_layout, onFreeLayout) else null,
                 Triple(Icons.Rounded.Widgets, R.string.home_widgets, onWidgets),
                 Triple(Icons.Rounded.Wallpaper, R.string.home_wallpaper, onWallpaper),
                 Triple(Icons.Rounded.Settings, R.string.home_settings, onSettings),
@@ -979,12 +1004,21 @@ private fun AccentMenuButton(icon: ImageVector, text: String, index: Int, count:
     val source = remember { MutableInteractionSource() }
     val isPressed by source.collectIsPressedAsState()
     val haptics = LocalHaptics.current
-    val spatial = MaterialTheme.motionScheme.fastSpatialSpec<androidx.compose.ui.unit.Dp>()
-    // Плавное скругление в капсулу внутри 36dp-контейнера (сохраняет концентричность углов, без «выламывания» рамки)
+    val fx = LocalFx.current
     val outer = 28.dp; val inner = 8.dp; val pressedCorner = 36.dp
-    val top by animateDpAsState(if (isPressed) pressedCorner else if (index == 0) outer else inner, spatial, label = "top")
-    val bottom by animateDpAsState(if (isPressed) pressedCorner else if (index == count - 1) outer else inner, spatial, label = "bottom")
-    val pressScale by animateFloatAsState(if (isPressed) 0.985f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "accentMenuScale")
+    val restTop = if (index == 0) outer else inner
+    val restBottom = if (index == count - 1) outer else inner
+    val top = if (fx.reducedAnim) restTop else animateDpAsState(if (isPressed) pressedCorner else restTop, MaterialTheme.motionScheme.fastSpatialSpec(), label = "top").value
+    val bottom = if (fx.reducedAnim) restBottom else animateDpAsState(if (isPressed) pressedCorner else restBottom, MaterialTheme.motionScheme.fastSpatialSpec(), label = "bottom").value
+    val pressScale = when {
+        fx.minimalAnim -> 1f
+        fx.lightAnim -> animateFloatAsState(
+            if (isPressed) 0.985f else 1f,
+            androidx.compose.animation.core.tween(85, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            label = "accentMenuScale",
+        ).value
+        else -> animateFloatAsState(if (isPressed) 0.985f else 1f, MaterialTheme.motionScheme.fastSpatialSpec(), label = "accentMenuScale").value
+    }
     Surface(
         onClick = { haptics.play(HapticKind.CLICK, HapticGroup.TOUCH); onClick() },
         shape = RoundedCornerShape(
@@ -995,7 +1029,9 @@ private fun AccentMenuButton(icon: ImageVector, text: String, index: Int, count:
         color = ac.field,
         contentColor = ac.onField,
         interactionSource = source,
-        modifier = modifier.fillMaxWidth().heightIn(min = 72.dp).graphicsLayer { scaleX = pressScale; scaleY = pressScale },
+        modifier = modifier.fillMaxWidth().heightIn(min = 72.dp).then(
+            if (fx.minimalAnim) Modifier else Modifier.graphicsLayer { scaleX = pressScale; scaleY = pressScale }
+        ),
     ) {
         Row(
             Modifier.padding(horizontal = 24.dp),
@@ -1020,7 +1056,8 @@ private fun HomeMenuTile(
     val source = remember { MutableInteractionSource() }
     val isPressed by source.collectIsPressedAsState()
     val haptics = LocalHaptics.current
-    val corner by animateDpAsState(if (isPressed) pressed else rest, MaterialTheme.motionScheme.fastSpatialSpec(), label = "tileCorner")
+    val fx = LocalFx.current
+    val corner = if (fx.reducedAnim) rest else animateDpAsState(if (isPressed) pressed else rest, MaterialTheme.motionScheme.fastSpatialSpec(), label = "tileCorner").value
     val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
     // В Liquid Glass плитки — стекло поверх стеклянной панели меню: обои не подкладываются второй раз
     ThemedSurface(

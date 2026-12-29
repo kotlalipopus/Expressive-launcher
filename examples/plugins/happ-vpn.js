@@ -1,3 +1,4 @@
+// @permissions launch
 const ctx = canvas.getContext("2d");
 const dark = matchMedia("(prefers-color-scheme: dark)");
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");

@@ -7,6 +7,7 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.luminance
 import com.example.expressivelauncher.data.AppRepository
+import com.example.expressivelauncher.data.PowerSaveMotion
 import com.example.expressivelauncher.data.Settings
 
 val LocalRepo = staticCompositionLocalOf<AppRepository> { error("AppRepository not provided") }
@@ -15,10 +16,31 @@ val LocalSettings = compositionLocalOf { Settings() }
 
 /**
  * Итоговые параметры эффектов с учётом режима энергосбережения.
- * [lite] — упрощённая графика, [blur] — разрешено размытие внутри окна, [speed] и [bounce] — настройка анимаций.
+ * [lite] — упрощённая графика (без стекла, размытия, свечения и тяжёлых шейдеров),
+ * [blur] — разрешено размытие внутри окна, [speed] и [bounce] — настройка анимаций,
+ * [powerSave] — активен режим энергосбережения лаунчера (системный или принудительный),
+ * [systemPowerSave] — активен системный режим энергосбережения Android,
+ * [animLevel] — уровень анимаций (FULL, LIGHT — облегчённые быстрые tween, MINIMAL — минимум),
+ * [pauseBackground] — ограничивать фоновую активность (микрофон Кумо, плагины, датчики, видео).
  */
 @androidx.compose.runtime.Immutable
-data class Fx(val lite: Boolean = false, val blur: Boolean = true, val speed: Float = 1f, val bounce: Float = 1f)
+data class Fx(
+    val lite: Boolean = false,
+    val blur: Boolean = true,
+    val speed: Float = 1f,
+    val bounce: Float = 1f,
+    val powerSave: Boolean = false,
+    val systemPowerSave: Boolean = false,
+    val animLevel: PowerSaveMotion = PowerSaveMotion.FULL,
+    val pauseBackground: Boolean = false,
+) {
+    /** Облегчённые плавные анимации (быстрые tween без пружин и тяжёлых морфов). */
+    val lightAnim: Boolean get() = animLevel == PowerSaveMotion.LIGHT
+    /** Минимальные анимации (почти мгновенно, без портала и лишних переходов). */
+    val minimalAnim: Boolean get() = animLevel == PowerSaveMotion.MINIMAL
+    /** Любой облегчённый режим анимаций (LIGHT или MINIMAL — без бесконечных 60fps-циклов и пружин). */
+    val reducedAnim: Boolean get() = animLevel != PowerSaveMotion.FULL
+}
 
 val LocalFx = compositionLocalOf { Fx() }
 /**

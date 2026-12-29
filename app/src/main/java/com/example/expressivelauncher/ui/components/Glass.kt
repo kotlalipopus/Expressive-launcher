@@ -1,6 +1,5 @@
 package com.example.expressivelauncher.ui.components
 
-import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.asAndroidPath
@@ -37,13 +36,17 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.GraphicsContext
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
-import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.platform.LocalGraphicsContext
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
@@ -135,8 +138,11 @@ object WallpaperGlass {
  * Запись включается только пока снимок кому-то нужен: у стекла есть счётчик читателей.
  */
 @Stable
-class Backdrop internal constructor(internal val layer: GraphicsLayer) {
+class Backdrop internal constructor(private val graphicsContext: GraphicsContext) {
+    private var activeLayer: GraphicsLayer? = null
     internal var origin by mutableStateOf(Offset.Zero)
+    internal var sourceWidth = 0
+    internal var sourceHeight = 0
     internal var recorded by mutableStateOf(false)
     internal var captureVersion by mutableIntStateOf(0)
 
@@ -144,6 +150,16 @@ class Backdrop internal constructor(internal val layer: GraphicsLayer) {
     private var readers by mutableIntStateOf(0)
     private var captureHold by mutableIntStateOf(0)
     internal val needed: Boolean get() = readers > 0 || captureHold > 0
+
+    internal fun obtainLayer(): GraphicsLayer =
+        activeLayer ?: graphicsContext.createGraphicsLayer().also { activeLayer = it }
+
+    internal fun releaseLayer() {
+        activeLayer?.let {
+            activeLayer = null
+            graphicsContext.releaseGraphicsLayer(it)
+        }
+    }
 
     internal fun attach() { readers++ }
 
@@ -172,12 +188,14 @@ class Backdrop internal constructor(internal val layer: GraphicsLayer) {
             if (recorded) {
                 val bmp = readLayer()
                 if (bmp != null) {
-                    snapshot = bmp
-                    blurredSnapshot = withContext(Dispatchers.Default) { fastBlurSnapshot(bmp) }
+                    val (ready, blurred) = withContext(Dispatchers.Default) { prepareBackdropSnapshots(bmp) }
+                    snapshot = ready
+                    blurredSnapshot = blurred
                 }
             }
         } finally {
             captureHold--
+            if (!needed) releaseLayer()
         }
     }
 
@@ -185,13 +203,16 @@ class Backdrop internal constructor(internal val layer: GraphicsLayer) {
         if (!recorded || snapshot != null || !needed) return@withLock
         val bmp = readLayer()
         if (recorded && readers > 0 && bmp != null) {
-            snapshot = bmp
-            blurredSnapshot = withContext(Dispatchers.Default) { fastBlurSnapshot(bmp) }
+            val (ready, blurred) = withContext(Dispatchers.Default) { prepareBackdropSnapshots(bmp) }
+            if (recorded && readers > 0) {
+                snapshot = ready
+                blurredSnapshot = blurred
+            }
         }
     }
 
     private suspend fun readLayer(): ImageBitmap? = try {
-        layer.toImageBitmap()
+        activeLayer?.toImageBitmap()
     } catch (cancelled: CancellationException) {
         throw cancelled
     } catch (failure: Exception) {
@@ -206,24 +227,49 @@ class Backdrop internal constructor(internal val layer: GraphicsLayer) {
                 recorded = false
                 snapshot = null
                 blurredSnapshot = null
+                if (captureHold == 0) releaseLayer()
             }
         }
     }
 }
 
-/** Быстрое мягкое размытие снимка стола (уменьшение в 5 раз + 2 прохода box blur): ~1–2 мс один раз при открытии меню. */
+/** Готовит аппаратный снимок (без медленной загрузки на UI-потоке) и его размытую копию в фоне. */
+private fun prepareBackdropSnapshots(src: ImageBitmap): Pair<ImageBitmap, ImageBitmap?> {
+    val blurred = fastBlurSnapshot(src)
+    val orig = src.asAndroidBitmap()
+    val hw = if (Build.VERSION.SDK_INT >= 28 && orig.config != android.graphics.Bitmap.Config.HARDWARE) {
+        runCatching { orig.copy(android.graphics.Bitmap.Config.HARDWARE, false) }.getOrNull()
+    } else null
+    val ready = if (hw != null) {
+        orig.recycle()
+        hw.asImageBitmap()
+    } else src
+    return ready to blurred
+}
+
+/** Быстрое мягкое размытие снимка стола (уменьшение до ~180px по ширине + 2 прохода box blur): <1 мс в фоне. */
 private fun fastBlurSnapshot(src: ImageBitmap): ImageBitmap? = runCatching {
     val orig = src.asAndroidBitmap()
-    val sw = (orig.width / 5).coerceAtLeast(16)
-    val sh = (orig.height / 5).coerceAtLeast(16)
-    val soft = if (orig.config == android.graphics.Bitmap.Config.HARDWARE) {
+    val div = if (orig.width <= 640) 3 else 5
+    val sw = (orig.width / div).coerceAtLeast(16)
+    val sh = (orig.height / div).coerceAtLeast(16)
+    val copiedSoft = orig.config == android.graphics.Bitmap.Config.HARDWARE
+    val soft = if (copiedSoft) {
         orig.copy(android.graphics.Bitmap.Config.ARGB_8888, false)
     } else orig
-    val small = android.graphics.Bitmap.createScaledBitmap(soft, sw, sh, true)
-        .let { if (it.isMutable) it else it.copy(android.graphics.Bitmap.Config.ARGB_8888, true) }
+    val small = try {
+        val scaled = android.graphics.Bitmap.createScaledBitmap(soft, sw, sh, true)
+        if (scaled.isMutable) scaled else {
+            val mut = scaled.copy(android.graphics.Bitmap.Config.ARGB_8888, true)
+            if (scaled !== soft) scaled.recycle()
+            mut
+        }
+    } finally {
+        if (copiedSoft) soft.recycle()
+    }
     val px = IntArray(sw * sh)
     small.getPixels(px, 0, sw, 0, 0, sw, sh)
-    val r = 5
+    val r = if (div == 3) 4 else 5
     val tmp = IntArray(maxOf(sw, sh))
     repeat(2) {
         // Горизонтальный проход
@@ -267,13 +313,19 @@ private fun fastBlurSnapshot(src: ImageBitmap): ImageBitmap? = runCatching {
         }
     }
     small.setPixels(px, 0, sw, 0, 0, sw, sh)
-    small.asImageBitmap()
+    val hw = if (Build.VERSION.SDK_INT >= 28) small.copy(android.graphics.Bitmap.Config.HARDWARE, false) else null
+    if (hw != null) {
+        small.recycle()
+        hw.asImageBitmap()
+    } else small.asImageBitmap()
 }.getOrNull()
 
 @Composable
 fun rememberBackdrop(): Backdrop {
-    val layer = rememberGraphicsLayer()
-    return remember(layer) { Backdrop(layer) }
+    val graphicsContext = LocalGraphicsContext.current
+    val backdrop = remember(graphicsContext) { Backdrop(graphicsContext) }
+    DisposableEffect(backdrop) { onDispose { backdrop.releaseLayer() } }
+    return backdrop
 }
 
 /**
@@ -291,9 +343,25 @@ fun Modifier.backdropSource(backdrop: Backdrop): Modifier = this
             drawContent()
             return@drawWithContent
         }
-        backdrop.layer.record { this@drawWithContent.drawContent() }
+        // Пишем снимок в половинном разрешении (4× меньше пикселей при readback и в 4× меньше ОЗУ),
+        // а сам рабочий стол рисуем напрямую в полном качестве.
+        val captureScale = 0.5f
+        val srcW = size.width.roundToInt().coerceAtLeast(1)
+        val srcH = size.height.roundToInt().coerceAtLeast(1)
+        backdrop.sourceWidth = srcW
+        backdrop.sourceHeight = srcH
+        val targetSize = IntSize(
+            (srcW * captureScale).roundToInt().coerceAtLeast(1),
+            (srcH * captureScale).roundToInt().coerceAtLeast(1),
+        )
+        val layer = backdrop.obtainLayer()
+        layer.record(targetSize) {
+            scale(captureScale, captureScale, Offset.Zero) {
+                this@drawWithContent.drawContent()
+            }
+        }
         backdrop.recorded = true
-        drawLayer(backdrop.layer)
+        drawContent()
     }
 
 /** Источник для стекла, лежащего поверх; null — под стеклом только обои. */
@@ -316,47 +384,22 @@ fun FrostedGlass(
 }
 
 /**
- * Край жидкого стекла для своих поверхностей (пункты настроек, карточки онбординга): кромка ≈1 dp
- * и спекулярные блики ТОЛЬКО на углах — яркий у верхнего-левого, слабее у нижнего-правого.
+ * Градиентная кромка жидкого стекла для пунктов настроек и карточек онбординга.
  * В остальных темах ничего не делает. Шейдеры создаются один раз на размер.
  */
 @Composable
 fun Modifier.glassEdge(shape: Shape, colored: Boolean = false): Modifier {
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
-    if (!spec.glass) return this
+    if (!spec.glass || LocalFx.current.lite) return this
     // Android 13+ со своими обоями: панель — прозрачное жидкое стекло библиотеки, как в видео (подложка под ней
     // прозрачная, см. panelColor). Цветные карточки ([colored]) сохраняют свой цвет — на нём тёмные подписи —
     // и получают стекло слоем поверх: кромку и блики
     if (Build.VERSION.SDK_INT >= 33) {
-        return if (!colored && LocalWallLiquid.current != null) this.liquidGlass(shape, shadow = false, frosted = true)
+        val hasWall = LocalWallLiquid.current != null || (CustomWallpaper.active && CustomWallpaper.image != null)
+        return if (!colored && hasWall) this.liquidGlass(shape, shadow = false, frosted = true)
         else this.liquidGlass(shape, overBlur = true, shadow = false, frosted = true, overlay = true)
     }
-    val strength = LocalSettings.current.glassHighlightStrength
-    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-    return this.drawWithCache {
-        val path = androidx.compose.ui.graphics.Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache)) }.asAndroidPath()
-        val stroke = 1.dp.toPx()
-        val rim = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = stroke
-            shader = Specular.cornerRim(size.width, size.height, strength, rim = if (dark) 0.06f else 0.14f)
-        }
-        val gloss = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { shader = Specular.innerGloss(size.width, size.height, strength) }
-        val k = 1f - stroke / size.width.coerceAtLeast(1f)
-        val cx = size.width / 2f
-        val cy = size.height / 2f
-        onDrawWithContent {
-            drawContent()
-            drawIntoCanvas {
-                val c = it.nativeCanvas
-                c.drawPath(path, gloss)
-                c.save()
-                c.scale(k, k, cx, cy)
-                c.drawPath(path, rim)
-                c.restore()
-            }
-        }
-    }
+    return panelEdge(shape, LocalSettings.current.glassHighlightStrength, gloss = true)
 }
 
 /**
@@ -368,7 +411,7 @@ fun Modifier.glassEdge(shape: Shape, colored: Boolean = false): Modifier {
 @Composable
 fun Modifier.glassIconEdge(shape: Shape): Modifier {
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
-    if (!spec.glass) return this
+    if (!spec.glass || LocalFx.current.lite) return this
     val s = LocalSettings.current
     val highlight = s.glassIconHighlight
     if (highlight == com.example.expressivelauncher.data.IconHighlight.OFF) return this
@@ -377,7 +420,7 @@ fun Modifier.glassIconEdge(shape: Shape): Modifier {
         val path = androidx.compose.ui.graphics.Path().apply {
             addOutline(shape.createOutline(size, layoutDirection, this@drawWithCache))
         }.asAndroidPath()
-        val stroke = 1.dp.toPx()
+        val stroke = Specular.edgeDp.dp.toPx()
         val rim = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
             style = android.graphics.Paint.Style.STROKE
             strokeWidth = stroke
@@ -435,15 +478,21 @@ fun GlassPanel(
     content: @Composable () -> Unit,
 ) {
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
+    val fx = LocalFx.current
     val s = LocalSettings.current
-    val useBlur = spec.glass || (spec.accentChrome && s.blurEverywhere && glassEnabled())
+    val useBlur = !fx.lite && (spec.glass || (spec.accentChrome && s.blurEverywhere && glassEnabled()))
     if (!useBlur) {
+        val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val border = if (spec.glass && !dark) {
+            androidx.compose.foundation.BorderStroke(0.75.dp, Color.Black.copy(alpha = 0.10f * s.glassHighlightStrength))
+        } else null
         Surface(
             shape = shape,
-            color = color.copy(alpha = solidAlpha.coerceIn(0f, 1f)),
+            color = color.copy(alpha = (if (spec.glass) 0.96f else solidAlpha).coerceIn(0f, 1f)),
             contentColor = contentColor,
-            shadowElevation = elevation,
-            modifier = modifier,
+            shadowElevation = if (fx.lite) 0.dp else elevation,
+            border = border,
+            modifier = if (spec.glass && dark) modifier.menuEdge(shape, s.glassHighlightStrength) else modifier,
         ) { content() }
         return
     }
@@ -451,6 +500,7 @@ fun GlassPanel(
         shape, modifier,
         color = color.copy(alpha = 1f),
         alpha = glassAlpha.coerceAtLeast(if (spec.glass) 0.82f else 0.72f),
+        depth = GlassDepth.MENU,
         overBlur = overBlur,
         contentColor = contentColor,
         // Меню, папки, панели с текстом: матовое стекло, чтобы текст не сливался с тем, что под ним

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wallpaper_crop_zoom">Масштаб</string>
+    <string name="wallpaper_crop_percent">Масштаб: %1$d%%</string>
+    <string name="wallpaper_crop_reset">Сбросить</string>
+    <string name="wallpaper_crop_hint">Перетащите фото. Разведите пальцы, чтобы увеличить.</string>
+</resources>

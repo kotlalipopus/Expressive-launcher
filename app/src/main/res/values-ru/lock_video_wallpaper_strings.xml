@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lock_video_pick">Выбрать видеообои</string>
+    <string name="lock_video_hint">Только на экране блокировки лаунчера. Видео зациклено и без звука; экран блокировки Android не изменится.</string>
+    <string name="lock_video_remove">Убрать видеообои</string>
+    <string name="lock_video_remove_hint">Вернуть прежние статические обои блокировки</string>
+    <string name="lock_video_applied">Видеообои установлены</string>
+    <string name="lock_video_failed">Выбери видео до 60 секунд, 64 МБ и 2560 пикселей по каждой стороне.</string>
+</resources>

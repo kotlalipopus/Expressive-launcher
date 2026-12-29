@@ -1,3 +1,4 @@
+import java.security.MessageDigest
 import java.util.Properties
 
 plugins {
@@ -12,6 +13,16 @@ val localProps = Properties().apply {
 val aiWorkerUrl = (localProps.getProperty("ai.worker.url")
     ?: System.getenv("EXPRESSIVE_AI_WORKER_URL")
     ?: "").trim().replace("\"", "\\\"")
+val cloudSecretRaw = (localProps.getProperty("EXPRESSIVE_CLOUD_SECRET")
+    ?: System.getenv("EXPRESSIVE_CLOUD_SECRET")
+    ?: "").trim()
+val cloudAuthBlob = if (cloudSecretRaw.isEmpty()) "" else {
+    val mask = MessageDigest.getInstance("SHA-256")
+        .digest("expressive.cloud.mask.v1:com.example.expressivelauncher".toByteArray(Charsets.UTF_8))
+    cloudSecretRaw.toByteArray(Charsets.UTF_8).mapIndexed { idx, b ->
+        "%02x".format((b.toInt() xor mask[idx % mask.size].toInt()) and 0xFF)
+    }.joinToString("")
+}
 
 android {
     namespace = "com.example.expressivelauncher"
@@ -23,10 +34,11 @@ android {
         targetSdk = 36
         // versionCode обязательно расти: иначе часть установщиков не ставит APK поверх уже
         // установленной версии и пишет «Приложение не установлено»
-        versionCode = 15
-        versionName = "1.6"
+        versionCode = 18
+        versionName = "1.7"
 
         buildConfigField("String", "AI_WORKER_URL", "\"$aiWorkerUrl\"")
+        buildConfigField("String", "CLOUD_AUTH_BLOB", "\"$cloudAuthBlob\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }

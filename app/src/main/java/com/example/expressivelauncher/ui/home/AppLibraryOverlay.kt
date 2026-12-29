@@ -1,5 +1,9 @@
 package com.example.expressivelauncher.ui.home
 
+import com.example.expressivelauncher.ui.components.GlassSegments
+import com.example.expressivelauncher.data.effectiveDrawerIconScale
+import com.example.expressivelauncher.data.effectiveIconScale
+
 import android.content.pm.ApplicationInfo
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
@@ -14,8 +18,10 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.example.expressivelauncher.ui.components.menuEdge
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -38,7 +44,7 @@ import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.WindowInsetsSides
-import com.example.expressivelauncher.ui.components.fadeUnderNavigationBar
+import com.example.expressivelauncher.ui.components.scrollEdgeFade
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBars
@@ -58,6 +64,9 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.foundation.layout.width
+import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Work
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -66,6 +75,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import com.example.expressivelauncher.ui.components.GlassDepth
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -86,7 +96,7 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
@@ -106,6 +116,8 @@ import com.example.expressivelauncher.ui.components.HapticGroup
 import com.example.expressivelauncher.ui.components.HapticKind
 import android.os.Build
 import androidx.compose.runtime.CompositionLocalProvider
+import io.github.fletchmckee.liquid.LiquidState
+import io.github.fletchmckee.liquid.liquid
 import io.github.fletchmckee.liquid.liquefiable
 import io.github.fletchmckee.liquid.rememberLiquidState
 import com.example.expressivelauncher.ui.components.LocalBackdrop
@@ -171,9 +183,15 @@ fun AppLibraryOverlay(
     }
 
     val recentKeys = RecentApps.keys
+    val initialPods = remember(apps, recentKeys) {
+        lastLibraryPods?.takeIf { it.first == apps && it.second == recentKeys }?.third ?: emptyList()
+    }
     val pods by androidx.compose.runtime.key(apps) {
-        produceState(emptyList<LibraryPod>(), apps, recentKeys) {
-            value = withContext(Dispatchers.Default) { buildLibraryPods(apps, recentKeys) }
+        produceState(initialPods, apps, recentKeys) {
+            if (value.isNotEmpty()) return@produceState
+            val built = withContext(Dispatchers.Default) { buildLibraryPods(apps, recentKeys) }
+            lastLibraryPods = Triple(apps, recentKeys, built)
+            value = built
         }
     }
     LaunchedEffect(workTab) { gridState.scrollToItem(0) }
@@ -193,8 +211,17 @@ fun AppLibraryOverlay(
         if (query.isBlank()) emptyList() else SearchLogic.searchApps(apps, query)
     }
 
-    val libLiquid = rememberLiquidState()
-    val canLib = Build.VERSION.SDK_INT >= 33
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val screen = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
+    if (!fx.lite && active) {
+        LaunchedEffect(screen, settings.blurStrength, com.example.expressivelauncher.ui.components.WallpaperGlass.key, com.example.expressivelauncher.ui.components.CustomWallpaper.version) {
+            com.example.expressivelauncher.ui.components.WallpaperBlur.ensure(context, screen, settings.blurStrength, needClear = false)
+        }
+    }
+    val canProfileLib = Build.VERSION.SDK_INT >= 33 && !fx.lite && active && workTab != null
+    // Живой источник только для переключателя «Личные / Рабочие» пока библиотека реально открыта:
+    // при закрытой шторке не держим полноэкранные liquefiable-слои в GPU-памяти.
+    val profileSource = if (canProfileLib) rememberLiquidState() else null
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val cardTint = if (dark) Color(0xFF202024) else Color(0xFFF9F9FB)
     val cardInk = if (dark) Color.White else Color(0xFF1C1C1E)
@@ -202,46 +229,72 @@ fun AppLibraryOverlay(
     LaunchedEffect(expandedPod) {
         if (expandedPod != null) lastExpandedPod = expandedPod else expandedId = null
     }
-    val podFocus by animateFloatAsState(
-        targetValue = if (expandedPod != null) 1f else 0f,
-        animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
-        label = "libraryPodFocus",
-    )
+    val podFocus = when {
+        fx.minimalAnim -> null
+        fx.lightAnim -> animateFloatAsState(
+            targetValue = if (expandedPod != null) 1f else 0f,
+            animationSpec = tween(160, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate),
+            label = "libraryPodFocus",
+        )
+        else -> animateFloatAsState(
+            targetValue = if (expandedPod != null) 1f else 0f,
+            animationSpec = spring(dampingRatio = 0.84f, stiffness = 380f),
+            label = "libraryPodFocus",
+        )
+    }
 
+    val rootInteraction = remember { MutableInteractionSource() }
     Box(
         modifier
             .fillMaxSize()
-            .then(
-                if (active) Modifier.clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
-                    if (expandedPod != null) expandedId = null else onDismiss()
-                } else Modifier
-            ),
+            .clickable(enabled = active, interactionSource = rootInteraction, indication = null) {
+                if (expandedPod != null) expandedId = null else onDismiss()
+            },
     ) {
-        // Фоновый слой-источник для стекла (НИКОГДА не содержит внутри себя стеклянные панели — иначе SIGSEGV)
+        // Фоновый слой под библиотекой: лёгкий размытый фон; profileSource пишется только при наличии рабочего профиля
         Box(
             Modifier
                 .fillMaxSize()
-                .then(if (canLib) Modifier.liquefiable(libLiquid) else Modifier)
-                .blurredWallpaperBackground(
-                    fallback = cardTint.copy(alpha = 0.88f),
-                    scrim = if (dark) 0.52f else 0.61f,
-                    scrimColor = if (dark) Color.Black else cardTint,
+                .then(
+                    if (fx.lite) {
+                        Modifier.background(cardTint.copy(alpha = 0.96f))
+                    } else {
+                        Modifier
+                            .then(if (profileSource != null) Modifier.liquefiable(profileSource) else Modifier)
+                            .blurredWallpaperBackground(
+                                fallback = cardTint.copy(alpha = 0.88f),
+                                scrim = if (dark) 0.52f else 0.61f,
+                                scrimColor = if (dark) Color.Black else cardTint,
+                            )
+                    }
                 ),
         )
 
         CompositionLocalProvider(
-            LocalWallLiquid provides (if (canLib) libLiquid else null),
+            LocalWallLiquid provides null,
             LocalBackdrop provides null,
         ) {
         Column(
             Modifier
                 .fillMaxSize()
-                .graphicsLayer {
-                    val bgScale = 1f - 0.06f * podFocus
-                    alpha = 1f - 0.62f * podFocus
-                    scaleX = bgScale
-                    scaleY = bgScale
-                }
+                .then(
+                    when {
+                        podFocus == null -> if (expandedPod != null) Modifier.graphicsLayer {
+                            alpha = 0.35f
+                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                        } else Modifier
+                        // Read the animation in the layer phase. Category lists and glass
+                        // surfaces have no reason to recompose on every background scale step.
+                        else -> Modifier.graphicsLayer {
+                            val focus = podFocus.value
+                            val bgScale = 1f - (if (fx.lightAnim) 0.03f else 0.06f) * focus
+                            alpha = 1f - (if (fx.lightAnim) 0.56f else 0.62f) * focus
+                            scaleX = bgScale
+                            scaleY = bgScale
+                            if (fx.lightAnim) compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                        }
+                    }
+                )
                 .windowInsetsPadding(WindowInsets.systemBars.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
                 .imePadding()
                 .padding(horizontal = 18.dp),
@@ -254,18 +307,19 @@ fun AppLibraryOverlay(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 LiquidSurface(
+                    depth = GlassDepth.MENU,
                     shape = CircleShape,
                     clearTint = cardTint,
                     tintAlphaOverride = if (dark) 0.48f else 0.60f,
                     shadow = false,
                     blockTouches = false,
-                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).liquidPress(),
+                    modifier = Modifier.weight(1f).heightIn(min = 44.dp).liquidPress(),
                 ) {
                     BasicTextField(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = cardInk),
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = cardInk, fontSize = 17.sp, lineHeight = 22.sp),
                         cursorBrush = SolidColor(cardInk),
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = {
@@ -282,23 +336,23 @@ fun AppLibraryOverlay(
                             .onFocusChanged { searchFocused = it.isFocused },
                         decorationBox = { inner ->
                             Row(
-                                Modifier.padding(start = 16.dp, end = if (query.isEmpty()) 16.dp else 0.dp),
+                                Modifier.padding(start = 11.dp, end = if (query.isEmpty()) 11.dp else 0.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Icon(Icons.Rounded.Search, null, tint = cardInk, modifier = Modifier.size(21.dp))
+                                Icon(Icons.Rounded.Search, null, tint = cardInk, modifier = Modifier.size(17.dp))
                                 Box(Modifier.weight(1f)) {
                                     if (query.isEmpty()) Text(
                                         stringResource(if (searchFocused) R.string.search_apps else R.string.app_library_title),
                                         color = cardInk.copy(alpha = 0.96f),
-                                        style = MaterialTheme.typography.bodyLarge,
+                                        fontSize = 17.sp, lineHeight = 22.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                     inner()
                                 }
                                 if (query.isNotEmpty()) {
-                                    IconButton(onClick = { query = "" }) {
+                                    IconButton(onClick = { query = "" }, modifier = Modifier.size(44.dp)) {
                                         Icon(Icons.Rounded.Close, stringResource(R.string.clear_search), tint = cardInk)
                                     }
                                 }
@@ -308,12 +362,13 @@ fun AppLibraryOverlay(
                 }
                 if (onOpenSettings != null) {
                     LiquidSurface(
+                        depth = GlassDepth.MENU,
                         shape = CircleShape,
                         clearTint = cardTint,
                         tintAlphaOverride = if (dark) 0.48f else 0.60f,
                         shadow = false,
                         blockTouches = false,
-                        modifier = Modifier.size(48.dp).liquidPress().clip(CircleShape).clickable {
+                        modifier = Modifier.size(44.dp).liquidPress().clip(CircleShape).clickable {
                             haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                             onOpenSettings()
                         },
@@ -325,46 +380,19 @@ fun AppLibraryOverlay(
                 }
             }
 
-            if (workTab != null) {
-                Spacer(Modifier.height(12.dp))
-                Row(Modifier.fillMaxWidth().background(cardTint.copy(alpha = 0.60f), CircleShape).padding(3.dp)) {
-                    for (work in listOf(false, true)) {
-                        val selected = workTab == work
-                        Box(
-                            Modifier.weight(1f).heightIn(min = 40.dp).clip(CircleShape)
-                                .background(if (selected) cardInk else Color.Transparent)
-                                .selectable(selected, role = Role.Tab) {
-                                    haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
-                                    onSwitchProfile(work)
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text(
-                                stringResource(if (work) R.string.profile_work else R.string.profile_personal),
-                                style = MaterialTheme.typography.labelLarge,
-                                color = if (selected) cardTint else cardInk,
-                            )
-                        }
-                    }
-                }
-            }
             Spacer(Modifier.height(16.dp))
 
             val navInset = WindowInsets.navigationBars.exclude(WindowInsets.ime).asPaddingValues().calculateBottomPadding()
-            AnimatedContent(
-                targetState = query.isNotBlank(),
-                transitionSpec = {
-                    (fadeIn(tween(180)) + scaleIn(spring(0.84f, 420f), initialScale = 0.96f)) togetherWith
-                        (fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.97f))
-                },
-                label = "librarySearchSwitch",
-                modifier = Modifier.weight(1f).fadeUnderNavigationBar(navInset),
-            ) { searching ->
+            val barHeight = if (workTab != null) 50.dp else 0.dp
+            val bottomSpace = navInset + if (workTab == null) 18.dp else barHeight + 24.dp
+            val libraryBody: @Composable (Boolean) -> Unit = { searching ->
             if (searching) {
                 val trimmed = query.trim()
+                val searchIconSize = (42f * effectiveIconScale(1f, settings.drawerIconScale)).dp
+                val rtl = androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl
                 LazyColumn(
                     Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 18.dp + navInset),
+                    contentPadding = PaddingValues(bottom = bottomSpace),
                 ) {
                     itemsIndexed(searchResults, key = { _, app -> app.key }) { index, app ->
                         val top = if (index == 0) 24.dp else 0.dp
@@ -375,8 +403,9 @@ fun AppLibraryOverlay(
                                 .bouncyClickable(
                                     { rect ->
                                         haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
-                                        val start = rect.left + with(density) { 16.dp.toPx() }
-                                        val side = with(density) { 42.dp.toPx() }
+                                        val inset = with(density) { 16.dp.toPx() }
+                                        val side = with(density) { searchIconSize.toPx() }
+                                        val start = if (rtl) rect.right - inset - side else rect.left + inset
                                         onLaunch(app, Rect(start, rect.center.y - side / 2, start + side, rect.center.y + side / 2))
                                     },
                                     { rect -> onMenu(app, rect) },
@@ -385,7 +414,7 @@ fun AppLibraryOverlay(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                         ) {
-                            AppIconImage(app, 42.dp)
+                            AppIconImage(app, searchIconSize, useGlobalStyle = true)
                             Text(
                                 app.displayLabel, color = cardInk, style = MaterialTheme.typography.titleMedium,
                                 maxLines = 2, overflow = TextOverflow.Ellipsis,
@@ -460,37 +489,74 @@ fun AppLibraryOverlay(
                     }
                 }
             } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Adaptive(132.dp),
-                    state = gridState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(bottom = 18.dp + navInset),
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(18.dp),
-                ) {
-                    items(pods, key = { it.id }) { pod ->
-                        LibraryPodCard(
-                            pod = pod,
-                            ink = cardInk,
-                            dark = dark,
-                            onLaunch = onLaunch,
-                            onMenu = onMenu,
-                            onExpand = {
-                                haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
-                                expandedId = pod.id
-                            },
-                        )
+                // Единственный BoxWithConstraints на всю сетку: карточки не запускают субкомпозицию при прокрутке.
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    val cols = maxOf(1, ((maxWidth + 16.dp) / (132.dp + 16.dp)).toInt())
+                    val podWidth = (maxWidth - 16.dp * (cols - 1)) / cols
+                    val slotSide = ((podWidth - 28.dp - 10.dp) / 2f).coerceAtLeast(16.dp)
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(cols),
+                        state = gridState,
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(bottom = bottomSpace),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
+                    ) {
+                        items(pods, key = { it.id }, contentType = { "pod" }) { pod ->
+                            LibraryPodCard(
+                                pod = pod,
+                                slotSide = slotSide,
+                                ink = cardInk,
+                                dark = dark,
+                                onLaunch = onLaunch,
+                                onMenu = onMenu,
+                                onExpand = {
+                                    haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                                    expandedId = pod.id
+                                },
+                            )
+                        }
                     }
                 }
             }
             }
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                val source = if (profileSource == null) Modifier else Modifier.liquefiable(profileSource)
+                val edgeTint = if (dark) Color.Black.copy(alpha = 0.72f) else cardTint.copy(alpha = 0.86f)
+                Box(Modifier.fillMaxSize().then(source)) {
+                    if (fx.minimalAnim) {
+                        libraryBody(query.isNotBlank())
+                    } else {
+                        AnimatedContent(
+                            targetState = query.isNotBlank(),
+                            transitionSpec = {
+                                if (fx.lightAnim) {
+                                    fadeIn(tween(130)) togetherWith fadeOut(tween(100))
+                                } else {
+                                    (fadeIn(tween(180)) + scaleIn(spring(0.84f, 420f), initialScale = 0.96f)) togetherWith
+                                        (fadeOut(tween(140)) + scaleOut(tween(140), targetScale = 0.97f))
+                                }
+                            },
+                            label = "librarySearchSwitch",
+                            modifier = Modifier.fillMaxSize().scrollEdgeFade(top = 0.dp, bottom = navInset, tint = edgeTint, enabled = !fx.lite),
+                        ) { searching -> libraryBody(searching) }
+                    }
+                }
+                if (workTab != null) {
+                    LibraryProfileBar(
+                        workTab, onSwitchProfile, cardTint, cardInk, dark, profileSource,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = navInset + 10.dp)
+                            .width(if (settings.glassTablet) 284.dp else 244.dp).height(barHeight),
+                    )
+                }
+            }
         }
 
-        // Раскрытая категория поверх библиотеки: фон плавно затемняется, а карточка пружинно раскрывается и закрывается
+        // Раскрытая категория поверх библиотеки: фон плавно затемняется, а карточка раскрывается и закрывается
         AnimatedVisibility(
             visible = expandedPod != null,
-            enter = fadeIn(tween(200)),
-            exit = fadeOut(tween(180)),
+            enter = fadeIn(tween(if (fx.minimalAnim) 90 else if (fx.lightAnim) 150 else 200)),
+            exit = fadeOut(tween(if (fx.minimalAnim) 70 else if (fx.lightAnim) 120 else 180)),
         ) {
             val pod = expandedPod ?: lastExpandedPod ?: return@AnimatedVisibility
             Box(
@@ -507,6 +573,7 @@ fun AppLibraryOverlay(
                 val modalBg = if (darkModal) Color(0xFF1C1E26) else Color.White
                 val modalInk = if (darkModal) Color.White else Color(0xFF1C1C1E)
                 LiquidSurface(
+                    depth = GlassDepth.MENU,
                     shape = modalShape,
                     color = modalBg,
                     tintAlphaOverride = 0.88f,
@@ -515,14 +582,28 @@ fun AppLibraryOverlay(
                     modifier = Modifier
                         .fillMaxWidth()
                         .animateEnterExit(
-                            enter = fadeIn(tween(170)) + scaleIn(
-                                spring(dampingRatio = 0.78f, stiffness = 360f),
-                                initialScale = 0.62f,
-                            ),
-                            exit = fadeOut(tween(150)) + scaleOut(
-                                tween(170),
-                                targetScale = 0.68f,
-                            ),
+                            enter = when {
+                                fx.minimalAnim -> fadeIn(tween(90))
+                                fx.lightAnim -> fadeIn(tween(140)) + scaleIn(
+                                    tween(170, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate),
+                                    initialScale = 0.86f,
+                                )
+                                else -> fadeIn(tween(170)) + scaleIn(
+                                    spring(dampingRatio = 0.78f, stiffness = 360f),
+                                    initialScale = 0.62f,
+                                )
+                            },
+                            exit = when {
+                                fx.minimalAnim -> fadeOut(tween(70))
+                                fx.lightAnim -> fadeOut(tween(110)) + scaleOut(
+                                    tween(130, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedAccelerate),
+                                    targetScale = 0.88f,
+                                )
+                                else -> fadeOut(tween(150)) + scaleOut(
+                                    tween(170),
+                                    targetScale = 0.68f,
+                                )
+                            },
                         ),
                 ) {
                     Column(
@@ -536,6 +617,9 @@ fun AppLibraryOverlay(
                             fontWeight = FontWeight.SemiBold,
                             modifier = Modifier.padding(bottom = 16.dp),
                         )
+                        val modalIconSize = (52f * settings.effectiveDrawerIconScale).coerceIn(
+                            if (settings.drawerIconScale == null) 40f else 36f, if (settings.drawerIconScale == null) 60f else 64f,
+                        ).dp
                         LazyVerticalGrid(
                             columns = GridCells.Adaptive(68.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -547,21 +631,21 @@ fun AppLibraryOverlay(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier.bouncyClickable(
                                         { r ->
-                                            val side = with(density) { 56.dp.toPx() }
+                                            val side = with(density) { modalIconSize.toPx() }
                                             onLaunch(app, Rect(r.center.x - side / 2, r.top, r.center.x + side / 2, r.top + side))
                                         },
                                         { r -> onMenu(app, r) },
                                     ),
                                 ) {
-                                    AppIconImage(app, 56.dp)
-                                    if (settings.drawerLabels && com.example.expressivelauncher.data.AppStyles.of(app.key)?.hideLabel != true) {
+                                    AppIconImage(app, modalIconSize, useGlobalStyle = true)
+                                    if (settings.drawerLabels) {
                                         Spacer(Modifier.height(4.dp))
                                         Text(
                                             app.displayLabel,
                                             color = modalInk,
                                             fontSize = 12.sp,
                                             lineHeight = 15.sp,
-                                            maxLines = 2,
+                                            maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                             textAlign = TextAlign.Center,
                                         )
@@ -577,27 +661,39 @@ fun AppLibraryOverlay(
     }
 }
 
+internal fun prewarmLibraryPods(apps: List<AppInfo>, recentKeys: List<String>) {
+    if (apps.isEmpty()) return
+    val existing = lastLibraryPods
+    if (existing != null && existing.first == apps && existing.second == recentKeys) return
+    lastLibraryPods = Triple(apps, recentKeys, buildLibraryPods(apps, recentKeys))
+}
+
+private val PodShape = RoundedCornerShape(28.dp)
+@Volatile
+private var lastLibraryPods: Triple<List<AppInfo>, List<String>, List<LibraryPod>>? = null
+
 @Composable
 private fun LibraryPodCard(
     pod: LibraryPod,
+    slotSide: androidx.compose.ui.unit.Dp,
     ink: Color,
     dark: Boolean,
     onLaunch: (AppInfo, Rect?) -> Unit,
     onMenu: (AppInfo, Rect) -> Unit,
     onExpand: () -> Unit,
 ) {
-    val podShape = RoundedCornerShape(28.dp)
     val density = LocalDensity.current
     val title = stringResource(pod.titleRes)
+    val gridScale = effectiveIconScale(1f, LocalSettings.current.drawerIconScale)
+    val gap = 10.dp
     Column(horizontalAlignment = Alignment.CenterHorizontally) {
         Box(
-            Modifier.fillMaxWidth().aspectRatio(1f).liquidPress(subtle = true).clip(podShape)
+            Modifier.fillMaxWidth().aspectRatio(1f).liquidPress(subtle = true).clip(PodShape)
                 .background(Color.White.copy(alpha = if (dark) 0.14f else 0.42f))
+                .then(if (dark) Modifier.menuEdge(PodShape, LocalSettings.current.glassHighlightStrength) else Modifier)
                 .clickable(onClickLabel = title, onClick = onExpand),
         ) {
-            BoxWithConstraints(Modifier.fillMaxSize().padding(14.dp)) {
-                val gap = 10.dp
-                val slotSide = (maxWidth - gap) / 2f
+            Box(Modifier.fillMaxSize().padding(14.dp), contentAlignment = Alignment.Center) {
                 val showMiniCluster = !pod.directFour && pod.apps.size > 4
                 val bigCount = if (showMiniCluster) 3 else minOf(pod.apps.size, 4)
 
@@ -615,7 +711,8 @@ private fun LibraryPodCard(
                                     )
                                 } else if (idx < bigCount) {
                                     val app = pod.apps[idx]
-                                    val px = with(density) { slotSide.toPx() }
+                                    val iconSide = minOf(slotSide * (0.94f * gridScale), slotSide)
+                                    val px = with(density) { iconSide.toPx() }
                                     Box(
                                         Modifier
                                             .size(slotSide)
@@ -631,7 +728,7 @@ private fun LibraryPodCard(
                                             ),
                                         contentAlignment = Alignment.Center,
                                     ) {
-                                        AppIconImage(app, slotSide * 0.94f)
+                                        AppIconImage(app, iconSide, useGlobalStyle = true)
                                     }
                                 } else {
                                     Spacer(Modifier.size(slotSide))
@@ -643,14 +740,15 @@ private fun LibraryPodCard(
             }
         }
         Spacer(Modifier.height(6.dp))
+        val lite = com.example.expressivelauncher.ui.LocalFx.current.lite
         Text(
             title,
             color = ink,
             style = MaterialTheme.typography.labelMedium.copy(
-                shadow = if (!dark) null else androidx.compose.ui.graphics.Shadow(
-                    color = Color.Black.copy(alpha = 0.45f),
+                shadow = if (!dark || lite) null else androidx.compose.ui.graphics.Shadow(
+                    color = Color.Black.copy(alpha = 0.55f),
                     offset = androidx.compose.ui.geometry.Offset(0f, 1.5f),
-                    blurRadius = 4f,
+                    blurRadius = 0f,
                 ),
             ),
             fontWeight = FontWeight.Medium,
@@ -676,7 +774,7 @@ private fun MiniClusterSlot(apps: List<AppInfo>, side: androidx.compose.ui.unit.
                     for (c in 0..1) {
                         val a = apps.getOrNull(r * 2 + c)
                         if (a != null) {
-                            AppIconImage(a, mini * 0.92f, showBadge = false)
+                            AppIconImage(a, mini * 0.92f, showBadge = false, useGlobalStyle = true)
                         } else {
                             Spacer(Modifier.size(mini))
                         }
@@ -736,3 +834,17 @@ private fun buildLibraryPods(
 }
 
 private fun String.anyOf(vararg needles: String): Boolean = needles.any { it in this }
+
+@Composable
+private fun LibraryProfileBar(
+    work: Boolean, onSelect: (Boolean) -> Unit, surface: Color, ink: Color, dark: Boolean,
+    source: LiquidState?, modifier: Modifier,
+) {
+    GlassSegments(
+        labels = listOf(stringResource(R.string.profile_personal), stringResource(R.string.profile_work)),
+        selected = if (work) 1 else 0,
+        onSelect = { onSelect(it == 1) },
+        surface = surface, ink = ink, dark = dark, source = source, modifier = modifier,
+        icons = listOf(Icons.Rounded.Person, Icons.Rounded.Work),
+    )
+}

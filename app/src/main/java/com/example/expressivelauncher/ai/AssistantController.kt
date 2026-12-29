@@ -48,8 +48,37 @@ internal class AssistantController(
     val undoManager = AiUndoManager()
     val executor = AiToolExecutor(context, vm, actions, host, undoManager)
 
+    fun setProModel(modelId: String) {
+        vm.updateSettings { it.copy(aiProModel = modelId) }
+    }
+
+    fun toggleCharacterStyle() {
+        vm.updateSettings {
+            val next = if (it.aiCharacterStyle == com.example.expressivelauncher.data.AiCharacterStyle.DYNAMIC) {
+                com.example.expressivelauncher.data.AiCharacterStyle.CLASSIC_BLUE
+            } else {
+                com.example.expressivelauncher.data.AiCharacterStyle.DYNAMIC
+            }
+            it.copy(aiCharacterStyle = next)
+        }
+    }
+
+    fun hideKumoButton() {
+        vm.updateSettings { it.copy(aiButtonPlacement = com.example.expressivelauncher.data.AiButtonPlacement.HIDDEN) }
+    }
+
+    fun openSupportSettings() {
+        actions.openSettingsPage(com.example.expressivelauncher.ui.settings.SettingsPage.SUPPORT)
+    }
+
+    fun openKumoSettings() {
+        actions.openSettingsPage(com.example.expressivelauncher.ui.settings.SettingsPage.AI_ASSISTANT)
+    }
+
     var open by mutableStateOf(false)
         private set
+    var longPressMenuOpen by mutableStateOf(false)
+    var longPressMenuAnchor by mutableStateOf(androidx.compose.ui.geometry.Rect.Zero)
     var chatExpanded by mutableStateOf(false)
     var inputText by mutableStateOf("")
     var activity by mutableStateOf(MascotActivity.IDLE)
@@ -241,11 +270,18 @@ internal class AssistantController(
 
     fun pokeMascot() {
         val reactions = listOf(
-            Triple(MascotEmotion.HAPPY, MascotGesture.BOUNCE, 0.85f),
-            Triple(MascotEmotion.SURPRISED, MascotGesture.WINK, 0.80f),
-            Triple(MascotEmotion.EMBARRASSED, MascotGesture.TILT, 0.82f),
-            Triple(MascotEmotion.EXCITED, MascotGesture.SPIN, 0.90f),
-            Triple(MascotEmotion.IRONIC, MascotGesture.WINK, 0.75f),
+            Triple(MascotEmotion.HAPPY, MascotGesture.BOUNCE, 0.92f),
+            Triple(MascotEmotion.LOVE, MascotGesture.BOUNCE, 0.94f),
+            Triple(MascotEmotion.EXCITED, MascotGesture.SPIN, 0.96f),
+            Triple(MascotEmotion.PLAYFUL, MascotGesture.WINK, 0.92f),
+            Triple(MascotEmotion.PROUD, MascotGesture.CELEBRATE, 0.92f),
+            Triple(MascotEmotion.CURIOUS, MascotGesture.TILT, 0.88f),
+            Triple(MascotEmotion.SURPRISED, MascotGesture.BOUNCE, 0.92f),
+            Triple(MascotEmotion.EMBARRASSED, MascotGesture.TILT, 0.90f),
+            Triple(MascotEmotion.IRONIC, MascotGesture.WINK, 0.86f),
+            Triple(MascotEmotion.CALM, MascotGesture.NOD, 0.84f),
+            Triple(MascotEmotion.SLEEPY, MascotGesture.YAWN, 0.84f),
+            Triple(MascotEmotion.ANGRY, MascotGesture.SHAKE, 0.86f),
         )
         val (emo, gest, intensity) = reactions[pokeIndex++ % reactions.size]
         setExpression(emo, intensity, MascotGaze.USER, gest)

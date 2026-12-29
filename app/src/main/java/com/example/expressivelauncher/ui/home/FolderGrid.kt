@@ -1,5 +1,9 @@
 package com.example.expressivelauncher.ui.home
 
+import com.example.expressivelauncher.data.dockIconSide
+import com.example.expressivelauncher.data.effectiveDockIconScale
+import com.example.expressivelauncher.data.effectiveHomeIconScale
+
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -58,7 +62,7 @@ class FolderGrid(val cols: Int, val rows: Int) {
     /** Сторона крупного значка: квадрат, вписанный в клетку. Один значок на всю папку не раздуваем. */
     fun iconSide(size: Size): Float {
         val c = cell(size)
-        val fit = min(c.width, c.height) * ICON_IN_CELL
+        val fit = min(c.width, c.height) * if (cols == 2 && rows == 2) 0.86f else ICON_IN_CELL
         return if (count == 1) min(fit, min(size.width, size.height) * ICON_MAX_SHARE) else fit
     }
 
@@ -134,24 +138,85 @@ private fun fit(n: Int, maxCols: Int, maxRows: Int): FolderGrid {
 /** Сколько значков реально показано крупно (у плитки «ещё» — на один меньше клеток). */
 fun folderBigCount(item: HomeItem): Int = folderContents(item).let { if (it.overflow) it.big else min(it.big, item.children.size) }
 
+internal fun smallFolderSide(
+    cellW: androidx.compose.ui.unit.Dp, cellH: androidx.compose.ui.unit.Dp, density: Density,
+    s: com.example.expressivelauncher.data.Settings,
+): androidx.compose.ui.unit.Dp {
+    if (!s.tabletLayout) return homeIconSize(cellW, cellH, s.effectiveHomeIconScale, s.showHomeLabels, s.glassPhoneIconDp)
+    return com.example.expressivelauncher.data.homeIconSide(
+        cellW.value, cellH.value, s.effectiveHomeIconScale, s.showHomeLabels,
+        with(density) { labelPx(this, s).toDp().value }, glassSide = s.glassPhoneIconDp, tablet = true,
+    ).dp
+}
+
 /** Прямоугольник плитки папки в координатах окна. */
 fun folderTile(geometry: HomeGeometry, item: HomeItem, density: Density): Rect {
     val cell = geometry.itemBounds(item)
     val s = geometry.settings
+    if (item.inDock) {
+        val side = with(density) {
+            dockIconSide(s.effectiveDockIconScale, cell.width.toDp().value, cell.height.toDp().value, glassSide = s.glassPhoneIconDp).dp.toPx()
+        }
+        return Rect(Offset(cell.center.x - side / 2f, cell.center.y - side / 2f), Size(side, side))
+    }
     if (!item.largeFolder) {
-        val side = with(density) { homeIconSize(geometry.cellW.toDp(), geometry.cellH.toDp(), s.iconScale, s.showHomeLabels).toPx() }
-        val label = if (s.showHomeLabels) with(density) { 4.dp.toPx() + (16.sp * s.labelScale).toPx() } else 0f
+        val side = with(density) { smallFolderSide(geometry.cellW.toDp(), geometry.cellH.toDp(), this, s).toPx() }
+        val label = if (s.tabletLayout && item.folderLabel) labelPx(density, s)
+        else if (s.showHomeLabels && item.folderLabel) with(density) { 4.dp.toPx() + (16.sp * s.labelScale).toPx() } else 0f
         val top = cell.center.y - (side + label) / 2f
         return Rect(Offset(cell.center.x - side / 2f, top), Size(side, side))
     }
-    val inset = with(density) { FOLDER_INSET_DP.dp.toPx() }
-    val label = if (s.showHomeLabels && item.folderLabel) with(density) { 4.dp.toPx() + (16.sp * s.labelScale).toPx() } else 0f
-    return Rect(
-        cell.left + inset,
-        cell.top + inset,
-        cell.right - inset,
-        cell.bottom - inset - label,
-    )
+    return homeTileBounds(cell, geometry.cellW, geometry.cellH, density, s, item)
+}
+
+internal fun homeTileBoundsForDrag(
+    cell: Rect, item: HomeItem, grid: HomeGeometry, density: Density,
+    settings: com.example.expressivelauncher.data.Settings, dock: Boolean,
+): Rect {
+    if (!dock && (item.largeFolder || item.type == com.example.expressivelauncher.data.ItemType.WIDGET)) {
+        return homeTileBounds(cell, grid.cellW, grid.cellH, density, settings, item)
+    }
+    return cell.deflate(with(density) { FOLDER_INSET_DP.dp.toPx() })
+}
+
+/** The same rectangle drives drawing, folder hit tests and the app launch origin. */
+internal fun homeTileBounds(
+    cell: Rect, cellW: Float, cellH: Float, density: Density,
+    settings: com.example.expressivelauncher.data.Settings, item: HomeItem,
+): Rect = with(density) {
+    if (!item.largeFolder) {
+        // RemoteViews owns the whole slot, including the space occupied by app captions.
+        // Leave breathing room for a single banner, and a small shared gutter for taller widgets.
+        val banner = item.h == 1 && item.w > 1
+        val insetX = min((if (banner) 5.dp else 2.dp).toPx(), cell.width / 2f)
+        val insetY = min(if (banner) min(cellH * 0.10f, 12.dp.toPx()) else 2.dp.toPx(), cell.height / 2f)
+        return@with Rect(cell.left + insetX, cell.top + insetY, cell.right - insetX, cell.bottom - insetY)
+    }
+    val label = labelPx(this, settings)
+    val squareFolder = item.w == 2 && item.h == 2
+    if (!squareFolder) {
+        // A manually stretched folder shares the inset of a stretched app. Only its own
+        // caption may take height away from the tile, never the labels in adjacent cells.
+        val inset = min(FOLDER_INSET_DP.dp.toPx(), min(cell.width, cell.height) * 0.5f)
+        val frame = cell.deflate(inset)
+        val caption = if (item.folderLabel) label.coerceAtMost(frame.height) else 0f
+        return@with frame.copy(bottom = frame.bottom - caption)
+    }
+    val icon = com.example.expressivelauncher.data.homeIconSide(
+        cellW.toDp().value, cellH.toDp().value, settings.effectiveHomeIconScale,
+        settings.showHomeLabels, label.toDp().value, glassSide = settings.glassPhoneIconDp, tablet = settings.tabletLayout,
+    ).dp.toPx()
+    // Use the two icon faces for the side length. Only the folder's own title shifts its centre.
+    val caption = if (item.folderLabel) label else 0f
+    squareFolderBounds(cell, cellH, icon, caption, 2.dp.toPx())
+}
+
+internal fun squareFolderBounds(
+    cell: Rect, rowPitch: Float, icon: Float, caption: Float, gutter: Float,
+): Rect {
+    val available = (cell.height - caption).coerceAtLeast(0f)
+    val side = minOf(cell.width - 2f * gutter, available, cell.height - rowPitch + icon).coerceAtLeast(0f)
+    return Rect(Offset(cell.center.x - side / 2f, cell.top + (available - side) / 2f), Size(side, side))
 }
 
 /** Значок [index] в координатах окна: туда растёт окно приложения и куда оно возвращается. */
@@ -168,14 +233,17 @@ fun folderMiniRect(geometry: HomeGeometry, item: HomeItem, index: Int, density: 
  */
 fun folderAppAt(geometry: HomeGeometry, item: HomeItem, p: Offset, density: Density): Pair<String, Rect>? {
     if (!item.largeFolder) return null
-    val tile = folderTile(geometry, item, density)
-    if (!tile.contains(p)) return null
+    val base = geometry.gridBounds(item)
+    val pose = geometry.poseFor(item)
+    val tile = homeTileBounds(base, geometry.cellW, geometry.cellH, density, geometry.settings, item)
+    val point = if (pose == FreePose()) p else pose.inverse(p, base, geometry.free.viewport)
+    if (!tile.contains(point)) return null
     val size = Size(tile.width, tile.height)
     val contents = folderContents(item)
     val grid = contents.grid
     val inner = grid.inner(size)
     val cell = grid.cell(size)
-    val local = p - tile.topLeft
+    val local = point - tile.topLeft
     // Поле по краю папки — не «мимо значка»: там папка открывается, как и по плитке «ещё»
     if (local.x < inner.left || local.y < inner.top || local.x > inner.right || local.y > inner.bottom) return null
     val col = ((local.x - inner.left) / cell.width).toInt().coerceIn(0, grid.cols - 1)
@@ -185,5 +253,6 @@ fun folderAppAt(geometry: HomeGeometry, item: HomeItem, p: Offset, density: Dens
     if (index >= contents.big) return null
     val key = item.children.getOrNull(index) ?: return null
     val rect = grid.rect(size, index).translate(tile.left, tile.top)
-    return key to rect
+    return key to if (pose == FreePose()) rect else
+        pose.bounds(rect, geometry.free.viewport).translate(pose.transformOffset(rect.center - base.center))
 }

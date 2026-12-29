@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Preserve the artwork aspect ratio. The two lower tips need more room
+     than the top edge when the launcher applies a circular mask. -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:drawable="@drawable/ic_launcher_foreground"
+    android:insetLeft="1.75%"
+    android:insetRight="1.75%"
+    android:insetTop="0%"
+    android:insetBottom="3.5%" />

@@ -2,6 +2,7 @@
 
 package com.example.expressivelauncher.ui.home
 
+import com.example.expressivelauncher.ui.LocalSettings
 import android.app.WallpaperManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -14,7 +15,9 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibilityScope
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.Canvas as ComposeCanvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -56,9 +59,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import com.example.expressivelauncher.ui.components.glassDockShape
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -66,6 +72,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,17 +81,25 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.platform.LocalWindowInfo
+import com.example.expressivelauncher.data.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.expressivelauncher.LauncherViewModel
 import com.example.expressivelauncher.R
+import com.example.expressivelauncher.data.WallpaperCrop
 import com.example.expressivelauncher.ui.LocalHaptics
 import com.example.expressivelauncher.ui.components.BuiltinWallpaper
 import com.example.expressivelauncher.ui.components.CustomWallpaper
@@ -99,8 +115,14 @@ import com.example.expressivelauncher.ui.theme.accentColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 private enum class WallpaperTarget { BOTH, HOME, LOCK }
+
+private val WallpaperCropSaver = Saver<WallpaperCrop, FloatArray>(
+    save = { floatArrayOf(it.zoom, it.centerX, it.centerY) },
+    restore = { WallpaperCrop(it[0], it[1], it[2]) },
+)
 
 private val StudioColorPairs = listOf(
     intArrayOf(0xFF142130.toInt(), 0xFF233B52.toInt(), 0xFF101924.toInt()),
@@ -126,17 +148,25 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
     val appliedMsg = stringResource(R.string.wallpaper_applied)
     val failedMsg = stringResource(R.string.custom_wallpaper_failed)
 
-    BackHandler { onDismiss() }
+    var applying by remember { mutableStateOf(false) }
+    BackHandler { if (!applying) onDismiss() }
+    val windowSize = LocalWindowInfo.current.containerSize
+    val screen = if (windowSize.width > 0 && windowSize.height > 0) windowSize else IntSize(1080, 2400)
+    val frameAspect = screen.width.toFloat() / screen.height
 
     val defaultPreset = if (theme.glass) BuiltinWallpaper.LIQUID_AZURE else BuiltinWallpaper.EXPRESSIVE_BLOOM
     var target by remember { mutableStateOf(WallpaperTarget.BOTH) }
     var selectedPreset by remember { mutableStateOf<BuiltinWallpaper?>(if (CustomWallpaper.image == null) defaultPreset else null) }
     var colorIndex by remember { mutableIntStateOf(-1) }
-    var pickedUri by remember { mutableStateOf<android.net.Uri?>(null) }
+    var pickedUri by rememberSaveable { mutableStateOf<android.net.Uri?>(null) }
+    var crop by rememberSaveable(pickedUri, stateSaver = WallpaperCropSaver) {
+        mutableStateOf(WallpaperCrop())
+    }
     var blurOn by remember { mutableStateOf(s.wallpaperBlur > 0.25f) }
 
     val handleUri: (android.net.Uri?) -> Unit = { uri ->
-        if (uri != null) {
+        if (uri != null && !applying) {
+            crop = WallpaperCrop()
             pickedUri = uri
             selectedPreset = null
             colorIndex = -1
@@ -153,16 +183,19 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
         Unit
     }
 
+    val photoResult by produceState<Pair<android.net.Uri, Bitmap?>?>(null, pickedUri) {
+        value = null
+        pickedUri?.let { uri ->
+            value = uri to withContext(Dispatchers.IO) { WallpaperPhoto.preview(context.contentResolver, uri) }
+        }
+    }
+    val photo = photoResult?.takeIf { it.first == pickedUri }?.second
+    val photoImage = remember(photo) { photo?.asImageBitmap() }
+
     val previewBitmap by produceState<ImageBitmap?>(CustomWallpaper.image, selectedPreset, colorIndex, pickedUri) {
         value = withContext(Dispatchers.IO) {
             when {
-                pickedUri != null -> {
-                    val tmp = java.io.File(context.cacheDir, "wall_preview.tmp")
-                    runCatching {
-                        context.contentResolver.openInputStream(pickedUri!!)?.use { inp -> tmp.outputStream().use { inp.copyTo(it) } }
-                        CustomWallpaper.decode(tmp, androidx.compose.ui.unit.IntSize(540, 1200))?.asImageBitmap()
-                    }.getOrNull().also { tmp.delete() }
-                }
+                pickedUri != null -> null
                 colorIndex >= 0 -> renderColorGradient(StudioColorPairs[colorIndex % StudioColorPairs.size], 540, 1200).asImageBitmap()
                 selectedPreset != null -> selectedPreset!!.render(540, 1200).asImageBitmap()
                 else -> CustomWallpaper.image ?: BuiltinWallpaper.LIQUID_AZURE.render(540, 1200).asImageBitmap()
@@ -199,51 +232,73 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                StudioGlassPill(stringResource(R.string.cancel)) {
+                StudioGlassPill(stringResource(R.string.cancel), enabled = !applying) {
                     haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                     onDismiss()
                 }
 
-                StudioGlassPill(stringResource(R.string.home_edit_done), highlighted = true) {
+                StudioGlassPill(
+                    stringResource(R.string.home_edit_done),
+                    highlighted = true,
+                    enabled = !applying && (pickedUri == null || photo != null),
+                ) {
                     haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                    val photoUri = pickedUri
+                    val selection = crop
+                    val applyHome = target != WallpaperTarget.LOCK
+                    val applyLock = target != WallpaperTarget.HOME
+                    val chosenGradient = colorIndex
+                    val chosenPreset = selectedPreset
+                    val homeBlur = if (blurOn) 0.55f else 0f
+                    applying = true
                     scope.launch {
-                        val applyHome = target != WallpaperTarget.LOCK
-                        val applyLock = target != WallpaperTarget.HOME
-                        var ok = true
-                        if (pickedUri != null) {
-                            if (applyHome) ok = ok && CustomWallpaper.save(context, pickedUri!!)
-                            if (applyLock) ok = ok && LockWallpaper.save(context, pickedUri!!)
-                        } else if (colorIndex >= 0 || selectedPreset != null) {
-                            val bmp = withContext(Dispatchers.Default) {
-                                if (colorIndex >= 0) renderColorGradient(StudioColorPairs[colorIndex % StudioColorPairs.size], 1080, 2400)
-                                else selectedPreset!!.render(1080, 2400)
+                        try {
+                            var ok = true
+                            if (photoUri != null) {
+                                val bmp = withContext(Dispatchers.IO) {
+                                    WallpaperPhoto.render(context.contentResolver, photoUri, screen, selection)
+                                }
+                                if (bmp == null) ok = false
+                                else try {
+                                    if (applyHome) ok = ok && CustomWallpaper.saveBitmap(context, bmp)
+                                    if (applyLock) ok = ok && LockWallpaper.saveBitmap(context, bmp)
+                                } finally {
+                                    bmp.recycle()
+                                }
+                            } else if (chosenGradient >= 0 || chosenPreset != null) {
+                                val bmp = withContext(Dispatchers.Default) {
+                                    if (chosenGradient >= 0) renderColorGradient(StudioColorPairs[chosenGradient % StudioColorPairs.size], 1080, 2400)
+                                    else chosenPreset!!.render(1080, 2400)
+                                }
+                                if (applyHome) ok = ok && CustomWallpaper.saveBitmap(context, bmp)
+                                if (applyLock) ok = ok && LockWallpaper.saveBitmap(context, bmp)
                             }
-                            if (applyHome) ok = ok && CustomWallpaper.saveBitmap(context, bmp)
-                            if (applyLock) ok = ok && LockWallpaper.saveBitmap(context, bmp)
-                        }
-                        if (ok) {
-                            vm.updateSettings {
-                                it.copy(
-                                    customWallpaper = if (applyHome) true else it.customWallpaper,
-                                    wallpaperBlur = if (blurOn) 0.55f else 0f,
-                                )
-                            }
-                            if (applyHome && CustomWallpaper.hasFile(context)) {
-                                CustomWallpaper.applyToSystem(context, WallpaperManager.FLAG_SYSTEM)
-                            }
-                            if (applyLock && LockWallpaper.hasFile(context)) {
-                                withContext(Dispatchers.IO) {
-                                    com.example.expressivelauncher.data.LockCollectionsStore.clearActivePreset(
-                                        context,
-                                        LockWallpaper.file(context),
+                            if (ok) {
+                                vm.updateSettings {
+                                    it.copy(
+                                        customWallpaper = if (applyHome) true else it.customWallpaper,
+                                        wallpaperBlur = if (applyHome) homeBlur else it.wallpaperBlur,
                                     )
                                 }
-                                LockWallpaper.applyToSystemLock(context)
+                                if (applyHome && CustomWallpaper.hasFile(context)) {
+                                    CustomWallpaper.applyToSystem(context, WallpaperManager.FLAG_SYSTEM)
+                                }
+                                if (applyLock && LockWallpaper.hasFile(context)) {
+                                    withContext(Dispatchers.IO) {
+                                        com.example.expressivelauncher.data.LockCollectionsStore.clearActivePreset(
+                                            context,
+                                            LockWallpaper.file(context),
+                                        )
+                                    }
+                                    LockWallpaper.applyToSystemLock(context)
+                                }
+                                LauncherToast.show(appliedMsg)
+                                onDismiss()
+                            } else {
+                                LauncherToast.show(failedMsg)
                             }
-                            LauncherToast.show(appliedMsg)
-                            onDismiss()
-                        } else {
-                            LauncherToast.show(failedMsg)
+                        } finally {
+                            applying = false
                         }
                     }
                 }
@@ -252,26 +307,60 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
             Spacer(Modifier.height(14.dp))
 
             // ---------- Центральная карточка живого предпросмотра ----------
+            val fx = com.example.expressivelauncher.ui.LocalFx.current
             val cardShape = RoundedCornerShape(cardCorner)
             Box(
                 Modifier
-                    .weight(1f)
-                    .aspectRatio(0.47f)
+                    .weight(1f, fill = false)
+                    .aspectRatio(frameAspect, matchHeightConstraintsFirst = true)
                     .clip(cardShape)
                     .background(cardBg)
                     .then(
-                        if (theme.glass) Modifier.cornerGlints(cardShape, 0.7f)
+                        if (theme.glass && !fx.lite) Modifier.cornerGlints(cardShape, 0.7f)
                         else Modifier.border(1.dp, cs.outlineVariant.copy(alpha = 0.6f), cardShape)
                     ),
             ) {
-                previewBitmap?.let { img ->
+                if (pickedUri != null) {
+                    val image = photoImage
+                    if (image != null) {
+                        val imageAspect = image.width.toFloat() / image.height
+                        ComposeCanvas(
+                            Modifier
+                                .fillMaxSize()
+                                .then(if (blurOn && fx.blur) Modifier.blur(20.dp) else Modifier)
+                                .pointerInput(pickedUri, image, frameAspect, applying) {
+                                    if (!applying) detectTransformGestures { focus, pan, zoomChange, _ ->
+                                        if (size.width > 0 && size.height > 0) {
+                                            crop = crop.move(
+                                                imageAspect, frameAspect, crop.zoom * zoomChange,
+                                                pan.x / size.width, pan.y / size.height,
+                                                focus.x / size.width, focus.y / size.height,
+                                            )
+                                        }
+                                    }
+                                },
+                        ) {
+                            val area = crop.area(imageAspect, frameAspect)
+                            val dw = size.width / area.width
+                            val dh = size.height / area.height
+                            drawImage(
+                                image,
+                                dstOffset = IntOffset((-area.left * dw).roundToInt(), (-area.top * dh).roundToInt()),
+                                dstSize = IntSize(dw.roundToInt(), dh.roundToInt()),
+                                filterQuality = FilterQuality.Medium,
+                            )
+                        }
+                    } else if (photoResult?.first == pickedUri) {
+                        Text(failedMsg, modifier = Modifier.align(Alignment.Center).padding(12.dp))
+                    }
+                } else previewBitmap?.let { img ->
                     Image(
                         img,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
                         modifier = Modifier
                             .fillMaxSize()
-                            .then(if (blurOn) Modifier.blur(20.dp) else Modifier),
+                            .then(if (blurOn && fx.blur) Modifier.blur(20.dp) else Modifier),
                     )
                 }
 
@@ -325,7 +414,7 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
                 } else {
                     val iconShape = when {
                         theme.lite -> CircleShape
-                        theme.glass -> RoundedCornerShape(9.dp)
+                        theme.glass -> s.glassIconShape.toComposeShape()
                         else -> s.iconShape.toComposeShape()
                     }
                     val dockSample = listOf(
@@ -384,13 +473,14 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
                             }
                         } else {
                             val dockBg = if (theme.glass) Color.White.copy(alpha = 0.22f) else Color.Transparent
-                            val dockShape = RoundedCornerShape(if (theme.glass) 20.dp else 22.dp)
+                            val dockShape = if (theme.glass && s.glassDockAuto) s.glassDockShape()
+                                else RoundedCornerShape(if (theme.glass) 20.dp else 22.dp)
                             Row(
                                 Modifier
                                     .fillMaxWidth()
                                     .clip(dockShape)
                                     .background(dockBg)
-                                    .then(if (theme.glass) Modifier.cornerGlints(dockShape, 0.80f) else Modifier)
+                                    .then(if (theme.glass && !fx.lite) Modifier.cornerGlints(dockShape, 0.80f) else Modifier)
                                     .padding(horizontal = 10.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
@@ -400,7 +490,7 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
                                             .size(28.dp)
                                             .clip(iconShape)
                                             .background(if (theme.glass) Color.White.copy(alpha = 0.24f) else bg)
-                                            .then(if (theme.glass) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.45f), iconShape) else Modifier),
+                                            .then(if (theme.glass) Modifier.border(0.75.dp, Color.White.copy(alpha = 0.45f * LocalSettings.current.glassHighlightStrength), iconShape) else Modifier),
                                         contentAlignment = Alignment.Center,
                                     ) {
                                         Icon(ic, null, tint = Color.White, modifier = Modifier.size(15.dp))
@@ -410,6 +500,37 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
                         }
                     }
                 }
+            }
+
+            photoImage?.let { image ->
+                val zoomLabel = stringResource(R.string.wallpaper_crop_zoom)
+                val imageAspect = image.width.toFloat() / image.height
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        stringResource(R.string.wallpaper_crop_percent, (crop.zoom * 100).roundToInt()),
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (theme.glass) studioInk else cs.onSurface,
+                    )
+                    TextButton(onClick = { crop = WallpaperCrop() }, enabled = !applying && crop != WallpaperCrop()) {
+                        Text(stringResource(R.string.wallpaper_crop_reset))
+                    }
+                }
+                Slider(
+                    value = crop.zoom,
+                    onValueChange = { crop = crop.move(imageAspect, frameAspect, it) },
+                    valueRange = 1f..WallpaperCrop.MAX_ZOOM,
+                    enabled = !applying,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = zoomLabel },
+                )
+                Text(
+                    stringResource(R.string.wallpaper_crop_hint),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (theme.glass) studioInk.copy(alpha = 0.8f) else cs.onSurfaceVariant,
+                )
             }
 
             Spacer(Modifier.height(12.dp))
@@ -505,36 +626,42 @@ fun AnimatedVisibilityScope.WallpaperSheet(vm: LauncherViewModel, onDismiss: () 
 }
 
 @Composable
-private fun StudioGlassPill(text: String, highlighted: Boolean = false, onClick: () -> Unit) {
+private fun StudioGlassPill(text: String, highlighted: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val theme = LocalThemeSpec.current
     if (!theme.glass) {
         if (highlighted) {
-            Button(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(text) }
+            Button(onClick = onClick, enabled = enabled, shapes = ButtonDefaults.shapes()) { Text(text) }
         } else {
-            FilledTonalButton(onClick = onClick, shapes = ButtonDefaults.shapes()) { Text(text) }
+            FilledTonalButton(onClick = onClick, enabled = enabled, shapes = ButtonDefaults.shapes()) { Text(text) }
         }
         return
     }
     // В светлой теме вторичная капсула («Отменить») — белая с тёмной подписью, как в iOS;
     // на тёмном фоне студии — прозрачное светлое стекло с белой подписью
     val light = com.example.expressivelauncher.ui.lightGlassSurface()
+    val ga = com.example.expressivelauncher.ui.theme.glassAccentColors()
     val bg = when {
-        highlighted -> Color(0xFF007AFF).copy(alpha = 0.90f)
+        highlighted -> ga.button.copy(alpha = 0.92f)
         light -> Color.White.copy(alpha = 0.94f)
         else -> Color.White.copy(alpha = 0.18f)
     }
-    val ink = if (highlighted || !light) Color.White else Color(0xFF1C1C1E)
+    val ink = when {
+        highlighted -> ga.onButton
+        !light -> Color.White
+        else -> Color(0xFF1C1C1E)
+    }
+    val lite = com.example.expressivelauncher.ui.LocalFx.current.lite
     Box(
         Modifier
             .liquidPress()
             .clip(CircleShape)
             .background(bg)
-            .cornerGlints(CircleShape, if (highlighted) 1.0f else 0.8f)
-            .clickable(onClick = onClick)
+            .then(if (lite) Modifier else Modifier.cornerGlints(CircleShape, if (highlighted) 1.0f else 0.8f))
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 18.dp, vertical = 8.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text(text, color = ink, style = MaterialTheme.typography.labelLarge, fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium)
+        Text(text, color = ink.copy(alpha = if (enabled) 1f else 0.45f), style = MaterialTheme.typography.labelLarge, fontWeight = if (highlighted) FontWeight.SemiBold else FontWeight.Medium)
     }
 }
 
@@ -592,7 +719,7 @@ private fun StudioCircleButton(
                 )
                 .then(
                     when {
-                        theme.glass -> Modifier.cornerGlints(btnShape, if (selected) 1.25f else 0.65f)
+                        theme.glass && !com.example.expressivelauncher.ui.LocalFx.current.lite -> Modifier.cornerGlints(btnShape, if (selected) 1.25f else 0.65f)
                         selected && brush != null -> Modifier.border(2.dp, cs.primary, btnShape)
                         else -> Modifier
                     }
@@ -663,7 +790,7 @@ fun BuiltinWallpaperStrip(
                         .then(
                             when {
                                 isSel -> Modifier.border(2.5.dp, borderColor, thumbShape)
-                                theme.glass && onDarkSurface -> Modifier.cornerGlints(thumbShape, 0.7f)
+                                theme.glass && onDarkSurface && !com.example.expressivelauncher.ui.LocalFx.current.lite -> Modifier.cornerGlints(thumbShape, 0.7f)
                                 else -> Modifier
                             }
                         ),

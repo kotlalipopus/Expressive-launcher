@@ -12,7 +12,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleOut
-import androidx.compose.foundation.Image
+import com.example.expressivelauncher.ui.components.LauncherBrandIcon
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -79,16 +79,14 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.core.graphics.drawable.toBitmap
 import com.example.expressivelauncher.LauncherViewModel
 import com.example.expressivelauncher.R
 import com.example.expressivelauncher.data.DrawerStyle
@@ -324,12 +322,8 @@ private fun ColumnScope.StepContent(step: OnboardingStep, vm: LauncherViewModel,
 
 @Composable
 private fun ColumnScope.WelcomeStep() {
-    val context = LocalContext.current
     val cs = MaterialTheme.colorScheme
     val spec = LocalThemeSpec.current
-    val icon = remember {
-        runCatching { context.packageManager.getApplicationIcon(context.packageName).toBitmap(256, 256).asImageBitmap() }.getOrNull()
-    }
     // Логотип в выразительной форме медленно вращается; в Lite стоит на месте
     val spin = remember { Animatable(0f) }
     LaunchedEffect(spec.morph) {
@@ -343,7 +337,7 @@ private fun ColumnScope.WelcomeStep() {
                 .clip(if (spec.lite) CircleShape else MaterialShapes.Cookie12Sided.toShape())
                 .background(cs.primaryContainer),
         )
-        if (icon != null) Image(icon, null, Modifier.size(104.dp).clip(CircleShape))
+        LauncherBrandIcon(Modifier.size(104.dp).clip(CircleShape))
     }
     Spacer(Modifier.height(24.dp))
     Text(
@@ -362,7 +356,14 @@ private fun ColumnScope.ThemeStep(vm: LauncherViewModel) {
     val switch = rememberThemeSwitch()
     StepHeader(R.string.onb_theme_title, R.string.onb_theme_sub)
     // Выбор применяется сразу: следующие шаги уже в выбранной теме
-    ThemeCarousel(LauncherThemes.of(s.style)) { spec -> vm.updateSettings { it.copy(style = spec.style) } }
+    ThemeCarousel(LauncherThemes.of(s.style)) { spec ->
+        vm.updateSettings {
+            it.copy(
+                style = spec.style,
+                font = if (it.fontCustomized) it.font else com.example.expressivelauncher.data.defaultFontFor(spec.style),
+            )
+        }
+    }
     // Liquid Glass лучше всего выглядит со значками в стиле iOS 26: подсказка и выбор установленного набора
     if (s.style == com.example.expressivelauncher.data.LauncherStyle.LIQUID_GLASS) {
         SettingsSection(stringResource(R.string.onb_icon_pack_title)) {
@@ -428,7 +429,7 @@ private fun ColumnScope.BehaviorStep(vm: LauncherViewModel) {
     SettingsSection(stringResource(R.string.onb_gestures)) {
         ChoiceItem(Icons.Rounded.Swipe, stringResource(R.string.swipe_up), null, gestures, s.swipeUp) { v -> upd { it.copy(swipeUp = v) } }
         ChoiceItem(Icons.Rounded.Swipe, stringResource(R.string.swipe_down), null, gestures, s.swipeDown) { v -> upd { it.copy(swipeDown = v) } }
-        ChoiceItem(Icons.Rounded.TouchApp, stringResource(R.string.double_tap), null, gestures, s.doubleTap) { v -> upd { it.copy(doubleTap = v) } }
+        com.example.expressivelauncher.ui.settings.DoubleTapGestureItem(vm, s, gestures)
     }
     SettingsSection(stringResource(R.string.onb_animations)) {
         ToggleItem(

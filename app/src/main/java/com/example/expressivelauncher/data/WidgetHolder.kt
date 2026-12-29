@@ -76,20 +76,24 @@ class WidgetHolder(context: Context) {
     val manager: AppWidgetManager = AppWidgetManager.getInstance(appContext)
     val host: AppWidgetHost = LauncherAppWidgetHost(appContext, HOST_ID)
     private var listening = false
+    private var listenRefs = 0
     /** Заметки о сбоях пишутся в файл: только не в главном потоке, иначе кадр с виджетом может подвиснуть. */
     private val logScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun startListening() {
+        listenRefs++
         if (listening) return
         listening = true
         runCatching { host.startListening() }.onFailure { e ->
             listening = false
+            listenRefs = (listenRefs - 1).coerceAtLeast(0)
             logScope.launch { CrashLog.note(appContext, "AppWidgetHost.startListening не сработал: виджеты не будут обновляться", e) }
         }
     }
 
     fun stopListening() {
-        if (!listening) return
+        listenRefs = (listenRefs - 1).coerceAtLeast(0)
+        if (listenRefs > 0 || !listening) return
         listening = false
         runCatching { host.stopListening() }
     }
@@ -111,16 +115,16 @@ class WidgetHolder(context: Context) {
     }
 
     fun providers(): List<AppWidgetProviderInfo> {
-        val seen = LinkedHashSet<String>()
+        val seen = HashSet<Pair<android.content.ComponentName, android.os.UserHandle>>()
         val out = ArrayList<AppWidgetProviderInfo>()
-        for (profile in userManager.userProfiles) {
+        for (profile in runCatching { userManager.userProfiles }.getOrNull().orEmpty()) {
             val list = runCatching { manager.getInstalledProvidersForProfile(profile) }.getOrNull().orEmpty()
             for (p in list) {
-                val key = "${p.provider.flattenToString()}#${userManager.getSerialNumberForUser(p.profile)}"
+                val key = p.provider to profile
                 if (seen.add(key)) out += p
             }
         }
-        return if (out.isNotEmpty()) out else manager.installedProviders
+        return if (out.isNotEmpty()) out else runCatching { manager.installedProviders }.getOrNull().orEmpty()
     }
 
     /**

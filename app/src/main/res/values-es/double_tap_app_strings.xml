@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="double_tap_open_app">Abrir aplicación</string>
+    <string name="double_tap_choose_app">Elegir aplicación</string>
+    <string name="double_tap_app_hint">Elige la aplicación que se abrirá al tocar dos veces una zona vacía de la pantalla de inicio. No requiere accesibilidad.</string>
+    <string name="double_tap_app_not_selected">Ninguna aplicación seleccionada</string>
+    <string name="double_tap_no_apps">No hay aplicaciones que coincidan</string>
+    <string name="double_tap_app_unavailable">La aplicación para el doble toque no está disponible. Elige otra en Gestos.</string>
+</resources>

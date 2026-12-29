@@ -30,7 +30,7 @@ object AiToolSchemas {
 
     private val ICON_SHAPES = listOf(
         "CIRCLE", "SQUIRCLE", "ROUNDED", "COOKIE_9", "COOKIE_12",
-        "CLOVER_4", "FLOWER", "SUNNY", "PENTAGON", "GEM", "PILL", "PUFFY", "CONTINUOUS",
+        "CLOVER_4", "FLOWER", "SUNNY", "PENTAGON", "GEM", "PILL", "PUFFY", "CONTINUOUS", "IOS",
     )
 
     private val TOOLS: List<ToolDef> = listOf(
@@ -59,9 +59,10 @@ object AiToolSchemas {
             "show_label" to prop("boolean"),
             "remove_app" to prop("string"),
         ), listOf("folder_name")),
-        ToolDef("configure_dock", "Configure dock visibility, background, opacity, radius, height, slots, or add/remove dock apps.", mapOf(
+        ToolDef("configure_dock", "Configure dock visibility, background, opacity, radius (0..48), iOS auto dock radius, height (40..130), slots (3..8), or add/remove dock apps.", mapOf(
             "show" to prop("boolean"), "background" to prop("boolean"), "opacity" to prop("number"),
-            "radius" to prop("integer"), "height" to prop("integer"), "count" to prop("integer"),
+            "radius" to prop("integer"), "glass_dock_auto" to prop("boolean"),
+            "height" to prop("integer"), "count" to prop("integer"),
             "add_app" to prop("string"), "remove_app" to prop("string"),
         )),
         ToolDef("change_theme", "Change theme style, light/dark/system mode, AMOLED, dynamic vs custom accent hex, palette style, or contrast.", mapOf(
@@ -73,9 +74,12 @@ object AiToolSchemas {
             "palette_style" to prop("string", enum = listOf("tonal", "exact", "vibrant", "expressive", "rainbow", "fruit", "neutral", "mono")),
             "contrast" to prop("number"),
         )),
-        ToolDef("configure_icons", "Change global icon shape, scale, delta, themed icons, colors, labels, label lines, or badges.", mapOf(
+        ToolDef("configure_icons", "Change global icon shape, overall scale or separate home/dock/drawer scales (0.70..1.30), delta, built-in icon pack (glass/system), pack mask, themed icons, colors, labels, label lines, or badges.", mapOf(
             "shape" to prop("string", enum = ICON_SHAPES),
             "scale" to prop("number"), "delta" to prop("number"),
+            "home_scale" to prop("number"), "dock_scale" to prop("number"), "drawer_scale" to prop("number"),
+            "icon_pack" to prop("string", enum = listOf("glass", "system")),
+            "icon_theme_mask" to prop("boolean"),
             "themed_icons" to prop("boolean"),
             "themed_bg_preset" to prop("integer", "0..3"),
             "themed_fg_preset" to prop("integer", "-1..3"),
@@ -125,20 +129,21 @@ object AiToolSchemas {
             "width" to prop("integer"),
             "height" to prop("integer"),
         ), listOf("app_query", "width", "height")),
-        ToolDef("set_grid_size", "Set home screen grid columns (3..6), rows (4..8), padding (0..24).", mapOf(
+        ToolDef("set_grid_size", "Set home screen grid columns (3..7), rows (4..9), padding (0..32).", mapOf(
             "columns" to prop("integer"), "rows" to prop("integer"), "padding" to prop("integer"),
         )),
         ToolDef("configure_fonts", "Change launcher font family, scale, weight shift, or clock font.", mapOf(
-            "font" to prop("string", enum = listOf("SYSTEM", "CONDENSED", "SERIF", "MONO", "CASUAL", "CURSIVE")),
+            "font" to prop("string", enum = listOf("SYSTEM", "ROUNDED", "INTER", "CONDENSED", "SERIF", "MONO", "CASUAL", "CURSIVE")),
             "scale" to prop("number"),
             "weight_shift" to prop("integer"),
             "clock_font_same" to prop("boolean"),
-            "clock_font" to prop("string", enum = listOf("SYSTEM", "CONDENSED", "SERIF", "MONO", "CASUAL", "CURSIVE")),
+            "clock_font" to prop("string", enum = listOf("SYSTEM", "ROUNDED", "INTER", "CONDENSED", "SERIF", "MONO", "CASUAL", "CURSIVE")),
         )),
-        ToolDef("configure_effects", "Configure blur, glow, corners, glass opacity/highlights, wallpaper dim/blur/parallax, motion, page transition, wake wave.", mapOf(
+        ToolDef("configure_effects", "Configure blur, glow, corners, glass opacity/fluidity/highlights, wallpaper dim/blur/parallax, motion, page transition, home open/unlock ripple animation, adaptive motion.", mapOf(
             "blur_background" to prop("boolean"), "blur_everywhere" to prop("boolean"),
             "blur_strength" to prop("number"), "glow_strength" to prop("number"),
             "corner_scale" to prop("number"), "glass_opacity" to prop("number"),
+            "glass_fluidity" to prop("number"), "glass_highlight_strength" to prop("number"),
             "glass_icon_style" to prop("string", enum = listOf("NORMAL", "CLEAR", "TINTED")),
             "glass_icon_highlight" to prop("string", enum = listOf("OFF", "CORNERS", "FULL")),
             "wallpaper_dim" to prop("number"), "wallpaper_blur" to prop("number"),
@@ -147,6 +152,11 @@ object AiToolSchemas {
             "anim_speed" to prop("number"), "anim_bounce" to prop("number"),
             "page_transition" to prop("string", enum = listOf("DEPTH", "SLIDE", "CUBE", "FADE")),
             "launch_animation" to prop("boolean"), "wake_wave" to prop("boolean"),
+            "home_open_anim" to prop("string", enum = listOf("OFF", "PIXEL", "WAVE", "ZOOM_IN", "CASCADE", "FADE")),
+            "unlock_ripple_origin" to prop("string", enum = listOf("BOTTOM", "FINGERPRINT", "CENTER")),
+            "unlock_ripple_speed" to prop("number"),
+            "unlock_ripple_intensity" to prop("number"),
+            "adaptive_motion" to prop("boolean"),
         )),
         ToolDef("configure_launch_animation", "Configure app launch/close animation style (EXPRESSIVE, IOS, HYPEROS, ONE_UI), corner preset, close speed, or ignore system animation scale.", mapOf(
             "style" to prop("string", enum = listOf("EXPRESSIVE", "IOS", "HYPEROS", "ONE_UI")),
@@ -154,19 +164,20 @@ object AiToolSchemas {
             "close_scale" to prop("number"),
             "ignore_system_speed" to prop("boolean"),
         )),
-        ToolDef("configure_clock_and_search", "Configure home clock, date, battery, search pill, page indicator.", mapOf(
+        ToolDef("configure_clock_and_search", "Configure home clock, date, battery, search pill, page indicator, home long-press menu style.", mapOf(
             "clock_style" to prop("string", enum = listOf("BIG", "COMPACT", "OFF")),
             "clock_align" to prop("string", enum = listOf("START", "CENTER", "END")),
             "clock_scale" to prop("number"), "show_date" to prop("boolean"),
             "show_battery" to prop("boolean"), "show_search_pill" to prop("boolean"),
             "search_google" to prop("boolean"), "show_page_indicator" to prop("boolean"),
+            "home_menu_style" to prop("string", enum = listOf("EXPRESSIVE", "LAWNCHAIR")),
         )),
         ToolDef("configure_search_bar", "Configure search engine (Google, Yandex, DuckDuckGo, Bing, Brave, Perplexity) and right-side buttons in search bar.", mapOf(
             "engine" to prop("string"),
             "buttons" to arrProp(prop("string", enum = listOf("voice", "lens", "ai_mode", "gemini", "apps"))),
             "search_google" to prop("boolean"),
         )),
-        ToolDef("configure_drawer", "Configure app drawer layout, columns, sort, search position, opacity, fast scroller, auto keyboard.", mapOf(
+        ToolDef("configure_drawer", "Configure app drawer layout, columns, sort, search position, opacity, fast scroller, auto keyboard, work profile tabs.", mapOf(
             "style" to prop("string", enum = listOf("GRID", "LIST")),
             "columns" to prop("integer"),
             "sort" to prop("string", enum = listOf("ALPHABETICAL", "RECENT")),
@@ -175,11 +186,13 @@ object AiToolSchemas {
             "fast_scroller" to prop("boolean"),
             "auto_keyboard" to prop("boolean"),
             "auto_launch_single" to prop("boolean"),
+            "show_work_tabs" to prop("boolean"),
         )),
-        ToolDef("configure_gestures", "Configure home screen swipe up, swipe down, and double tap gestures.", mapOf(
+        ToolDef("configure_gestures", "Configure home screen swipe up, swipe down, double tap gestures, and app to launch on double tap (OPEN_APP + double_tap_app).", mapOf(
             "swipe_up" to prop("string", enum = listOf("NONE", "NOTIFICATIONS", "DRAWER", "LOCK", "SETTINGS", "SEARCH", "RECENTS", "ASSISTANT")),
             "swipe_down" to prop("string", enum = listOf("NONE", "NOTIFICATIONS", "DRAWER", "LOCK", "SETTINGS", "SEARCH", "RECENTS", "ASSISTANT")),
-            "double_tap" to prop("string", enum = listOf("NONE", "NOTIFICATIONS", "DRAWER", "LOCK", "SETTINGS", "SEARCH", "RECENTS", "ASSISTANT")),
+            "double_tap" to prop("string", enum = listOf("NONE", "NOTIFICATIONS", "DRAWER", "LOCK", "SETTINGS", "SEARCH", "RECENTS", "ASSISTANT", "OPEN_APP")),
+            "double_tap_app" to prop("string", "Installed app name to open on double tap"),
         )),
         ToolDef("configure_haptics", "Configure haptic vibration feedback and strength.", mapOf(
             "enabled" to prop("boolean"),
@@ -187,16 +200,60 @@ object AiToolSchemas {
             "touch" to prop("boolean"), "drag" to prop("boolean"),
             "pages" to prop("boolean"), "drawer" to prop("boolean"),
         )),
-        ToolDef("configure_lockscreen", "Configure launcher built-in lock screen clock face, widgets, shortcuts, or open preview.", mapOf(
+        ToolDef("configure_lockscreen", "Configure launcher built-in lock screen clock face/size/color/opacity/blur, widgets, shortcuts, unlock style (incl. SWIPE_ONLY), button shape, auto-request unlock on wake, notifications position, clear video wallpaper, or open preview.", mapOf(
             "enabled" to prop("boolean"),
             "face" to prop("string", enum = listOf("LIQUID", "EXPRESSIVE", "SOFT", "BOLD", "SERIF", "MONO", "STACKED", "OUTLINE")),
             "date" to prop("boolean"), "battery" to prop("boolean"), "alarm" to prop("boolean"),
             "calendar" to prop("boolean"), "network" to prop("boolean"), "week_info" to prop("boolean"),
-            "unlock_style" to prop("string", enum = listOf("FINGERPRINT", "LOCK", "PILL", "SYSTEM")),
+            "unlock_style" to prop("string", enum = listOf("FINGERPRINT", "LOCK", "PILL", "SWIPE_ONLY", "SYSTEM")),
+            "unlock_shape" to prop("boolean"),
+            "auto_auth_on_wake" to prop("boolean"),
+            "fingerprint_size" to prop("number"),
+            "fingerprint_offset_y" to prop("number"),
+            "notifications_position" to prop("number"),
+            "clock_width" to prop("number"),
+            "clock_height" to prop("number"),
+            "clock_depth" to prop("number"),
+            "clock_roundness" to prop("number"),
+            "clock_color_hex" to prop("string", "Hex color like #FFFFFF or 'auto'"),
+            "clock_opacity" to prop("number"),
+            "clock_blur" to prop("number"),
             "use_accent" to prop("boolean"),
             "left_shortcut" to prop("string", enum = listOf("NONE", "FLASHLIGHT", "CAMERA", "CALCULATOR", "CLOCK", "SETTINGS")),
             "right_shortcut" to prop("string", enum = listOf("NONE", "FLASHLIGHT", "CAMERA", "CALCULATOR", "CLOCK", "SETTINGS")),
+            "clear_video_wallpaper" to prop("boolean"),
             "preview" to prop("boolean"),
+        )),
+        ToolDef("configure_power_saver", "Configure launcher Power Saver mode (trigger, animation level, simplify glass/blur, cap 120Hz refresh, AMOLED black, pause background activity, adaptive motion).", mapOf(
+            "trigger" to prop("string", enum = listOf("SYSTEM", "ALWAYS", "OFF")),
+            "motion" to prop("string", enum = listOf("LIGHT", "MINIMAL", "FULL")),
+            "simplify_graphics" to prop("boolean"),
+            "cap_refresh" to prop("boolean"),
+            "amoled" to prop("boolean"),
+            "pause_background" to prop("boolean"),
+            "adaptive_motion" to prop("boolean"),
+        )),
+        ToolDef("configure_tablet", "Configure Tablet Mode (mode AUTO/ON/OFF, screen rotation, taskbar, auto/manual size, magnification, running apps, labels, auto-hide, group divider, button style & visibility, sidebar & side, 3-finger gestures, hotkeys, clear floating widgets).", mapOf(
+            "mode" to prop("string", enum = listOf("AUTO", "ON", "OFF")),
+            "rotate" to prop("boolean"),
+            "taskbar" to prop("boolean"),
+            "taskbar_auto_size" to prop("boolean"),
+            "taskbar_size" to prop("integer"),
+            "magnify" to prop("boolean"),
+            "show_running" to prop("boolean"),
+            "labels" to prop("boolean"),
+            "auto_hide" to prop("boolean"),
+            "group_size" to prop("integer"),
+            "button_style" to prop("string", enum = listOf("THEME", "ICONS", "CIRCLES", "GROUP")),
+            "show_drawer_btn" to prop("boolean"),
+            "show_search_btn" to prop("boolean"),
+            "show_sidebar_btn" to prop("boolean"),
+            "show_split_btn" to prop("boolean"),
+            "sidebar" to prop("boolean"),
+            "sidebar_side" to prop("string", enum = listOf("LEFT", "RIGHT")),
+            "gestures" to prop("boolean"),
+            "hotkeys" to prop("boolean"),
+            "clear_floating_widgets" to prop("boolean"),
         )),
         ToolDef("organize_home_screen", "Organize home screen: sort alphabetically, group apps into category folders, compact gaps, lock/unlock layout, toggle auto-add new apps, or switch page.", mapOf(
             "mode" to prop("string", enum = listOf("sort_alpha", "group_categories", "compact", "lock_layout", "auto_add", "go_to_page")),
@@ -214,12 +271,14 @@ object AiToolSchemas {
         ToolDef("apply_desktop_preset", "Apply a cohesive designer desktop look: 'curator' (recommended when user asks to design on your taste/make it pretty — pairs studio wallpaper, theme, palette, harmonious icon shapes, dock & clock), or 'pixel', 'minimal', 'liquid_glass', 'expressive', 'oled_night'.", mapOf(
             "preset" to prop("string", enum = listOf("curator", "pixel", "minimal", "liquid_glass", "expressive", "oled_night")),
         ), listOf("preset")),
-        ToolDef("configure_assistant", "Configure Kumo himself: color style, auto voice speak, auto mic on open, wake word 'Kumo', button placement.", mapOf(
+        ToolDef("configure_assistant", "Configure Kumo himself: color style, auto voice speak, auto mic on open, wake word 'Kumo', button placement, share app list, or Pro AI model ('auto', claude, gemini, deepseek, gpt, qwen).", mapOf(
             "character_style" to prop("string", enum = listOf("CLASSIC_BLUE", "DYNAMIC")),
             "auto_speak" to prop("boolean"),
             "auto_listen" to prop("boolean"),
             "wake_word" to prop("boolean"),
             "button_placement" to prop("string", enum = listOf("SEARCH_BAR", "FLOATING_CORNER", "PAGE_INDICATOR", "HIDDEN")),
+            "share_app_list" to prop("boolean"),
+            "pro_model" to prop("string", "'auto' or Pro model name/id"),
         )),
         ToolDef("list_widgets", "Search installed Android widgets.", mapOf("query" to prop("string"))),
         ToolDef("add_widget", "Find and add an Android widget to home screen.", mapOf(
@@ -229,8 +288,16 @@ object AiToolSchemas {
             "query" to prop("string"), "width" to prop("integer"), "height" to prop("integer"),
         ), listOf("query", "width", "height")),
         ToolDef("remove_widget", "Remove a placed widget (confirms with user).", mapOf("query" to prop("string")), listOf("query")),
-        ToolDef("open_android_settings", "Open Android system settings section or launcher settings.", mapOf(
-            "section" to prop("string", enum = listOf("main", "wifi", "bluetooth", "display", "sound", "battery", "storage", "apps", "notifications", "accessibility", "privacy", "security", "location", "date", "wallpaper", "launcher")),
+        ToolDef("open_android_settings", "Open Android system settings section or specific launcher settings page.", mapOf(
+            "section" to prop("string", enum = listOf(
+                "main", "wifi", "bluetooth", "display", "sound", "battery", "storage", "apps",
+                "notifications", "accessibility", "privacy", "security", "location", "date", "wallpaper",
+                "hotspot", "dnd", "developer", "accounts", "about", "language",
+                "launcher", "launcher_themes", "launcher_icons", "launcher_fonts", "launcher_motion",
+                "launcher_home", "launcher_drawer", "launcher_lockscreen", "launcher_gestures",
+                "launcher_power_saver", "launcher_tablet", "launcher_plugins", "launcher_kumo",
+                "launcher_support", "launcher_backup",
+            )),
         ), listOf("section")),
         ToolDef("set_alarm", "Set an alarm.", mapOf("hour" to prop("integer"), "minute" to prop("integer"), "label" to prop("string")), listOf("hour", "minute")),
         ToolDef("set_timer", "Start a countdown timer in seconds.", mapOf("seconds" to prop("integer"), "label" to prop("string")), listOf("seconds")),
@@ -243,7 +310,7 @@ object AiToolSchemas {
             "phone" to prop("string"),
             "text" to prop("string"),
             "title" to prop("string"),
-            "language" to prop("string", enum = listOf("ru", "en", "system")),
+            "language" to prop("string", enum = listOf("ru", "en", "de", "es", "fr", "system")),
         ), listOf("action")),
         ToolDef("control_media", "Control music playback and volume: play/pause, next/previous track, volume up/down/mute/unmute, or set_volume percent (0..100).", mapOf(
             "action" to prop("string", enum = listOf("play_pause", "next", "previous", "volume_up", "volume_down", "mute", "unmute", "set_volume")),
@@ -267,8 +334,8 @@ object AiToolSchemas {
         ToolDef("camera_action", "Open camera directly in photo or video mode.", mapOf(
             "mode" to prop("string", enum = listOf("photo", "video")),
         )),
-        ToolDef("system_action", "Perform safe launcher/system UI action.", mapOf(
-            "action" to prop("string", enum = listOf("expand_notifications", "open_recents", "lock_screen", "open_drawer", "open_widget_picker", "open_wallpaper_sheet")),
+        ToolDef("system_action", "Perform safe launcher/system UI action (including entering free edit layout mode).", mapOf(
+            "action" to prop("string", enum = listOf("expand_notifications", "open_recents", "lock_screen", "open_drawer", "open_widget_picker", "open_wallpaper_sheet", "enter_free_layout")),
         ), listOf("action")),
         ToolDef("manage_plugins", "List or toggle JavaScript desktop plugins.", mapOf(
             "action" to prop("string", enum = listOf("list", "enable", "disable", "toggle_touch")),
@@ -340,10 +407,10 @@ object AiToolSchemas {
                 } else {
                     "Reply concisely, warmly, and naturally in the user's language (1-2 short sentences), with no markdown formatting."
                 },
-                "Если пользователь просит выполнить действие с лаунчером или Android (открыть приложение, поменять форму всем или каждой иконке на случайную/разную через style_all_icons, настроить тему, шрифт, сетку, док, жесты, экран блокировки, виджеты, папки, анимации, обои, организовать стол, скрыть приложение, поставить будильник/таймер, отменить изменения и т.д.) — СРАЗУ вызывай нужный инструмент(ы)!",
+                "Если пользователь просит выполнить действие с лаунчером или Android (открыть приложение, поменять форму всем или каждой иконке на случайную/разную через style_all_icons, раздельные размеры значков для стола/дока/меню, встроенный пак iOS 26, настроить тему, шрифт Inter/Rounded, сетку, док и авто-скругление, жесты и двойной тап на приложение, экран блокировки, автозапрос отпечатка и стиль без кнопки, планшетный режим и панель задач, энергосбережение и адаптивную плавность, режим свободного редактирования стола, виджеты, папки, анимации и волну разблокировки, обои, организовать стол, скрыть приложение, выбрать Pro-модель Кумо, поставить будильник/таймер, отменить изменения и т.д.) — СРАЗУ вызывай нужный инструмент(ы)!",
                 "Правило вкуса: если пользователь просит оформить стол «на свой вкус», «сделай красиво», «удиви», вызывай apply_desktop_preset(preset=\"curator\") — он создаст цельный гармоничный студийный образ (обои + палитра + тема + форма иконок + док). Не смешивай случайные цвета/формы иконок (style_all_icons), если об этом не просили.",
                 "Когда вызываешь инструменты, не пиши текст. Пиши текст только при обычном общении.",
-                """Для обычного общения начинай строку 1 с тега: [MOOD:{"emotion":"happy","intensity":0.7,"gaze":"user","gesture":"nod"}] (эмоции: neutral, happy, excited, sad, angry, annoyed, surprised, confused, embarrassed, curious, bored, sleepy, focused, ironic, scared).""",
+                """Для обычного общения начинай строку 1 с тега: [MOOD:{"emotion":"happy","intensity":0.7,"gaze":"user","gesture":"nod"}] (эмоции: neutral, happy, excited, love, proud, playful, calm, sad, angry, annoyed, surprised, confused, embarrassed, curious, bored, sleepy, focused, ironic, scared).""",
                 "Текущее состояние лаунчера: $ctx",
             ).joinToString("\n")
         } else {
@@ -355,7 +422,7 @@ object AiToolSchemas {
                     "Reply naturally and concisely (1-2 short warm sentences) in the user's language without markdown."
                 },
                 """Начни первую строку строго с тега настроения: [MOOD:{"emotion":"<emotion>","intensity":0.75,"gaze":"<gaze>","gesture":"<gesture>"}]""",
-                "Эмоции: neutral, happy, excited, sad, angry, annoyed, surprised, confused, embarrassed, curious, bored, sleepy, focused, ironic, scared.",
+                "Эмоции: neutral, happy, excited, love, proud, playful, calm, sad, angry, annoyed, surprised, confused, embarrassed, curious, bored, sleepy, focused, ironic, scared.",
                 "Взгляд: center, up, down, left, right, input, user, away. Жест: none, nod, shake, bounce, spin, shiver, yawn, tilt, wink, celebrate.",
                 "Никогда не упоминай сам тег настроения. Состояние: $ctx",
             ).joinToString("\n")

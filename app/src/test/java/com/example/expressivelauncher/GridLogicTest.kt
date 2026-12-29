@@ -52,6 +52,17 @@ class GridLogicTest {
     }
 
     @Test
+    fun dockingLargeFolder_normalizesFootprintWithoutLosingChildren() {
+        val folder = HomeItem(
+            "folder", ItemType.FOLDER, 0, 0, 1, w = 2, h = 2,
+            children = listOf("pkg.a/Main#0", "pkg.b/Main#0"),
+        )
+        val docked = folder.atDockSlot(3)
+        assertEquals(folder.copy(page = HomeItem.DOCK, x = 3, y = 0, w = 1, h = 1), docked)
+        assertTrue(GridLogic.isFree(emptyList(), docked.page, docked.x, docked.y, docked.w, docked.h, cols = 4, rows = 1))
+    }
+
+    @Test
     fun refit_movesItemsThatNoLongerFit() {
         val items = listOf(app("a", 0, 0, 0), app("b", 0, 3, 3))
         val out = GridLogic.refit(items, cols = 2, rows = 2, dockCount = 4)

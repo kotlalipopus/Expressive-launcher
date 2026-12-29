@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="lock_video_pick">Choose video wallpaper</string>
+    <string name="lock_video_hint">Launcher lock screen only. Plays silently in a loop; Android’s lock screen is unchanged.</string>
+    <string name="lock_video_remove">Remove video wallpaper</string>
+    <string name="lock_video_remove_hint">Use your previous static lock wallpaper</string>
+    <string name="lock_video_applied">Video wallpaper applied</string>
+    <string name="lock_video_failed">Choose a playable video up to 60 seconds, 64 MB and 2560 pixels per side.</string>
+</resources>

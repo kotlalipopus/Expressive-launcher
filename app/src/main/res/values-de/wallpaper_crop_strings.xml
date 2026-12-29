@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="wallpaper_crop_zoom">Zoom</string>
+    <string name="wallpaper_crop_percent">Zoom: %1$d %%</string>
+    <string name="wallpaper_crop_reset">Zurücksetzen</string>
+    <string name="wallpaper_crop_hint">Zum Positionieren ziehen. Zum Zoomen zwei Finger bewegen.</string>
+</resources>

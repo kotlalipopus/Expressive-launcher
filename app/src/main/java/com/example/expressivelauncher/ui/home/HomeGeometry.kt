@@ -22,6 +22,7 @@ sealed interface DropTarget {
  * жесты читают актуальные значения в момент события, не вызывая лишних рекомпозиций.
  */
 class HomeGeometry {
+    internal lateinit var free: FreeLayout
     var items: List<HomeItem> = emptyList()
     var settings: Settings = Settings()
     var grid: Rect = Rect.Zero
@@ -39,19 +40,42 @@ class HomeGeometry {
     fun isOnControl(p: Offset): Boolean = controls.values.any { it.contains(p) }
 
     fun hitTest(p: Offset): HomeItem? {
-        if (settings.showDock && dock.contains(p)) {
+        if (::free.isInitialized) {
+            if (settings.showDock && free.changed(FREE_DOCK)) {
+                val base = free.anchors[FREE_DOCK]
+                if (base != null && free[FREE_DOCK].contains(p, base, free.viewport)) {
+                    val local = free[FREE_DOCK].inverse(p, base, free.viewport)
+                    val idx = floor((local.x - base.left) * settings.dockCount / base.width).toInt()
+                    return items.firstOrNull { it.inDock && it.x == idx }
+                }
+            }
+            if (free.hasTransforms) items.asReversed().firstOrNull {
+                !it.inDock && it.page == page && free.changed(it.id) &&
+                    free[it.id].contains(p, gridBounds(it), free.viewport)
+            }?.let { return it }
+        }
+        if (settings.showDock && dock.contains(p) && (!::free.isInitialized || !free.changed(FREE_DOCK))) {
             val idx = floor((p.x - dock.left) / (dock.width / settings.dockCount)).toInt()
             return items.firstOrNull { it.inDock && it.x == idx }
         }
         if (grid.contains(p)) {
             val cx = ((p.x - grid.left) / cellW).toInt()
             val cy = ((p.y - grid.top) / cellH).toInt()
-            return GridLogic.itemAt(items, page, cx, cy)
+            return GridLogic.itemAt(items, page, cx, cy)?.takeUnless { ::free.isInitialized && free.changed(it.id) }
         }
         return null
     }
 
-    fun itemBounds(item: HomeItem): Rect = if (item.inDock) {
+    fun itemBounds(item: HomeItem): Rect {
+        val base = gridBounds(item)
+        return if (!item.inDock && ::free.isInitialized && free.changed(item.id))
+            free[item.id].bounds(base, free.viewport) else base
+    }
+
+    internal fun poseFor(item: HomeItem): FreePose =
+        if (!::free.isInitialized || item.inDock) FreePose() else free[item.id]
+
+    internal fun gridBounds(item: HomeItem): Rect = if (item.inDock) {
         val sw = dock.width / settings.dockCount
         Rect(dock.left + item.x * sw, dock.top, dock.left + (item.x + 1) * sw, dock.bottom)
     } else {
@@ -63,11 +87,14 @@ class HomeGeometry {
 
     /** Прямоугольник самого значка внутри ячейки: из него вырастает окно приложения. */
     fun iconBounds(item: HomeItem, iconPx: Float, labelPx: Float): Rect {
-        val cell = itemBounds(item)
+        val cell = gridBounds(item)
         val cx = cell.center.x
         val content = contentHeights[item.id]?.toFloat() ?: (iconPx + labelPx)
         val top = if (item.inDock) cell.center.y - iconPx / 2f else cell.center.y - content / 2f
-        return Rect(cx - iconPx / 2f, top, cx + iconPx / 2f, top + iconPx)
+        val icon = Rect(cx - iconPx / 2f, top, cx + iconPx / 2f, top + iconPx)
+        if (!::free.isInitialized || item.inDock || !free.changed(item.id)) return icon
+        val pose = free[item.id]
+        return pose.bounds(icon, free.viewport).translate(pose.transformOffset(icon.center - cell.center))
     }
 
     fun dropTarget(p: Offset, item: HomeItem): DropTarget? {

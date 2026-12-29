@@ -2,6 +2,9 @@
 
 package com.example.expressivelauncher.ui.home
 
+import com.example.expressivelauncher.data.boundedIconSide
+import com.example.expressivelauncher.data.effectiveHomeIconScale
+
 import com.example.expressivelauncher.ui.components.accentGlow
 import com.example.expressivelauncher.data.displayLabel
 import androidx.compose.animation.AnimatedVisibility
@@ -63,7 +66,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -114,15 +117,16 @@ fun FolderOverlay(
     var title by remember(folder.id) { mutableStateOf(folder.title) }
     var showSettings by remember(folder.id) { mutableStateOf(false) }
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    val blur = settings.blurBackground && LocalFx.current.blur
-    // Lite: никаких полупрозрачных слоёв поверх обоев — папка просто сплошная панель
-    val lite = spec.lite
+    val fx = LocalFx.current
+    val blur = settings.blurBackground && fx.blur
+    // Lite и энергосбережение: никаких тяжёлых слоёв размытия/стекла поверх обоев — папка просто чистая панель
+    val lite = spec.lite || fx.lite
     val large = folder.largeFolder
     // Большая папка открывается шире и показывает больше значков в строке: по умолчанию 4, обычная — 3
     val gridCols = folder.folderColumns.takeIf { it in 3..5 } ?: if (large) 4 else 3
     // Крупные значки: чем меньше столбцов, тем крупнее плитка приложения в открытой папке
     val iconBase = when (gridCols) { 3 -> 76f; 4 -> 66f; else -> 58f }
-    val iconSize = (iconBase * settings.iconScale).dp
+    val preferredIconSize = iconBase * settings.effectiveHomeIconScale
     val haptics = LocalHaptics.current
     val dropOutside by androidx.compose.runtime.rememberUpdatedState(onDropOutside)
     val liveApps by androidx.compose.runtime.rememberUpdatedState(appMap)
@@ -150,7 +154,11 @@ fun FolderOverlay(
             kotlinx.coroutines.delay(24)
         }
     }
-    val iconSizePx = with(androidx.compose.ui.platform.LocalDensity.current) { iconSize.toPx() }
+    fun iconSide(app: AppInfo): androidx.compose.ui.unit.Dp {
+        val personal = com.example.expressivelauncher.data.AppStyles.of(app.key)?.scale ?: 1f
+        val available = with(density) { (gridBounds.width / gridCols).toDp().value - 8f }
+        return boundedIconSide(preferredIconSize, if (gridBounds.width > 0f) available else preferredIconSize, personal).dp
+    }
     val iconTopPx = with(androidx.compose.ui.platform.LocalDensity.current) { 4.dp.toPx() }
     // Lite — единое умеренное скругление всех панелей; Expressive и стекло — крупные «таблетки»
     val panelShape = androidx.compose.foundation.shape.RoundedCornerShape(spec.uniformCorner ?: 44.dp)
@@ -173,12 +181,16 @@ fun FolderOverlay(
     val targetRadius = with(density) { (spec.uniformCorner ?: 44.dp).toPx() }
     // У плитки своё, более круглое скругление; по ходу роста форма переходит к скруглению панели
     val sourceRadius = min(source.width, source.height) * 0.3f
-    val scrim = if (lite) 0f else if (blur) 0.18f else 0.28f
+    val scrim = when {
+        spec.lite -> 0f
+        fx.lite -> 0.34f
+        blur -> 0.18f
+        else -> 0.28f
+    }
     // У темы со сплошной плиткой и панелью из-под неё можно «вытягивать» форму: цвета совпадают
-    val solidTile = spec.accentChrome || spec.lite
-    // Liquid Glass: панель растягивается сама (и остаётся стеклом на всём пути), а не подменяется
-    // сплошной заливкой на время раскрытия — раньше папка первые ~250 мс выглядела плоской
-    val glassPanel = spec.glass
+    val solidTile = spec.accentChrome || lite
+    // В облегчённом режиме панель папки всё равно плавно вытекает из своей плитки чистым GPU-масштабом (без шейдеров стекла)
+    val glassPanel = (spec.glass && !fx.minimalAnim) || fx.lightAnim
 
     // Папка только что открылась: касание, которым её открыли (и случайный второй палец),
     // не должно сразу закрыть её новым полноэкранным слоем
@@ -240,10 +252,11 @@ fun FolderOverlay(
                     // Стекло растягивается из плитки целиком: на всём пути виден настоящий Liquid Glass,
                     // а не сплошная заливка, которая потом подменялась панелью
                     .graphicsLayer {
+                        val p = progress.value
                         if (glassPanel) {
                             val t = target
                             if (t != null && t.width > 0f && t.height > 0f) {
-                                val r = morphRect(source, t, progress.value)
+                                val r = morphRect(source, t, p)
                                 transformOrigin = TransformOrigin(0f, 0f)
                                 scaleX = r.width / t.width
                                 scaleY = r.height / t.height
@@ -253,16 +266,29 @@ fun FolderOverlay(
                             // Панель не прячем, даже если размер ещё не измерен: иначе папка
                             // открывалась бы пустым затемнением без стекла. В самом начале она
                             // гаснет, чтобы не мигнуть сразу во весь размер
-                            alpha = smoothStep(0f, 0.06f, progress.value)
+                            alpha = smoothStep(0f, 0.06f, p)
                         } else {
-                            alpha = smoothStep(0.65f, 0.95f, progress.value)
+                            alpha = smoothStep(0.65f, 0.95f, p)
+                        }
+                        if (fx.lite) {
+                            compositingStrategy = if (p < 0.999f) {
+                                androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                            } else androidx.compose.ui.graphics.CompositingStrategy.Auto
                         }
                     }
                     .clickable(interactionSource = null, indication = null) { },
             ) {
                 Column(
                     Modifier
-                        .graphicsLayer { alpha = if (glassPanel) smoothStep(0.6f, 0.95f, progress.value) else 1f }
+                        .graphicsLayer {
+                            val p = progress.value
+                            alpha = if (glassPanel) smoothStep(0.6f, 0.95f, p) else 1f
+                            if (fx.lite) {
+                                compositingStrategy = if (p < 0.999f) {
+                                    androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
+                                } else androidx.compose.ui.graphics.CompositingStrategy.Auto
+                            }
+                        }
                         .padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
@@ -311,7 +337,7 @@ fun FolderOverlay(
                                 Switch(
                                     checked = large,
                                     onCheckedChange = { vm.setFolderSize(folder.id, it) },
-                                    enabled = !folder.inDock,
+                                    enabled = !settings.lockLayout && !folder.inDock,
                                 )
                             }
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -391,25 +417,41 @@ fun FolderOverlay(
                         verticalArrangement = Arrangement.spacedBy(14.dp),
                     ) {
                         itemsIndexed(apps, key = { _, a -> a.key }) { i, app ->
+                            val iconSize = iconSide(app)
+                            val iconSizePx = with(density) { iconSize.toPx() }
                             androidx.compose.runtime.DisposableEffect(app.key) {
                                 onDispose { cells.remove(app.key) }
                             }
                             Column(
                                 Modifier
-                                    .animateItem()
-                                    .staggerIn(i, stepMs = 30L)
+                                    .then(
+                                        when {
+                                            fx.minimalAnim -> Modifier
+                                            fx.lightAnim -> Modifier.staggerIn(i, stepMs = 16L)
+                                            else -> Modifier.animateItem().staggerIn(i, stepMs = 30L)
+                                        }
+                                    )
                                     .onGloballyPositioned { cells[app.key] = it.boundsInRoot() }
                                     .bouncyClickable(
                                         { r -> onLaunch(app, Rect(r.center.x - iconSizePx / 2f, r.top + iconTopPx, r.center.x + iconSizePx / 2f, r.top + iconTopPx + iconSizePx)) },
                                         if (settings.lockLayout) { _ -> menuKey = app.key } else null,
                                     )
-                                    .graphicsLayer { alpha = if (dragged?.key == app.key) 0.28f else 1f }
+                                    .then(if (dragged?.key == app.key) Modifier.graphicsLayer { alpha = 0.28f } else Modifier)
                                     .padding(4.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                             ) {
-                                AppIconImage(app, iconSize)
+                                AppIconImage(app, iconSize, applyAppScale = false)
                                 AppLabel(app.displayLabel, Modifier.padding(top = 4.dp), color = fg)
-                                DropdownMenu(expanded = menuKey == app.key, onDismissRequest = { menuKey = null }, shape = MaterialTheme.shapes.large) {
+                                val menuGlass = spec.glass
+                                val menuDark = com.example.expressivelauncher.ui.theme.isDarkFor(settings)
+                                DropdownMenu(
+                                    expanded = menuKey == app.key,
+                                    onDismissRequest = { menuKey = null },
+                                    shape = if (menuGlass) androidx.compose.foundation.shape.RoundedCornerShape(22.dp) else MaterialTheme.shapes.large,
+                                    containerColor = if (menuGlass) (if (menuDark) LiquidDarkMenuColor else Color(0xFFF6F7FB)).copy(alpha = 0.94f) else MaterialTheme.colorScheme.surfaceContainer,
+                                    border = if (menuGlass) androidx.compose.foundation.BorderStroke(0.75.dp, if (menuDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)) else null,
+                                    tonalElevation = if (menuGlass) 0.dp else 3.dp,
+                                ) {
                                     DropdownMenuItem(
                                         enabled = !settings.lockLayout,
                                         text = { Text(stringResource(R.string.menu_take_out)) },
@@ -427,12 +469,15 @@ fun FolderOverlay(
             }
         }
         dragged?.let { app ->
+            val iconSize = iconSide(app)
+            val iconSizePx = with(density) { iconSize.toPx() }
             AppIconImage(
                 app, iconSize,
                 Modifier.offset {
                     val local = pointer - rootOrigin
                     IntOffset((local.x - iconSizePx / 2f).roundToInt(), (local.y - iconSizePx / 2f).roundToInt())
                 },
+                applyAppScale = false,
             )
         }
     }

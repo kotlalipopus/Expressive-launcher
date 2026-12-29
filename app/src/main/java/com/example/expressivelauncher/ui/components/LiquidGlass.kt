@@ -17,6 +17,7 @@ import android.graphics.Canvas
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -36,9 +37,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.background
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.isSimple
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
@@ -86,7 +89,12 @@ object WallpaperBlur {
         val scale: Float,
         /** Ширина обоев в пикселях экрана: шире экрана, если обои листаются вместе со страницами. */
         val wallWidth: Float,
-    )
+    ) {
+        // Draws are recorded serially on the UI thread, with uniforms copied into the display list.
+        internal val iconLens by lazy(LazyThreadSafetyMode.NONE) {
+            if (Build.VERSION.SDK_INT >= 33) IconLens(this) else null
+        }
+    }
 
     var frame by mutableStateOf<Frame?>(null)
         private set
@@ -104,6 +112,10 @@ object WallpaperBlur {
 
     /** Ключ сборки, которая идёт сейчас или уже готова: повторный запрос того же ничего не запускает. */
     private var wantedFor: String? = null
+    private var retrySystemAt = Long.MAX_VALUE
+
+    internal fun systemReadDue(): Boolean =
+        android.os.SystemClock.elapsedRealtime() >= retrySystemAt
     private var job: kotlinx.coroutines.Job? = null
 
     /**
@@ -113,101 +125,178 @@ object WallpaperBlur {
      */
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
 
-    /** Во сколько раз обои уменьшаются перед размытием: 4x даёт шелковистый чистый блюр без «лесенок». */
-    private const val DOWNSCALE = 4
+    private var hasClearBuilt = false
+    @Volatile private var needsReensure = false
 
-    fun ensure(context: Context, screen: IntSize, strength: Float) {
+    /** Во сколько раз обои уменьшаются перед размытием: 6x достаточно для гладкого блюра и вдвое легче по ОЗУ. */
+    private const val DOWNSCALE = 6
+
+    fun ensure(context: Context, screen: IntSize, strength: Float, needClear: Boolean = false) {
         if (screen.width < 2 || screen.height < 2) return
         val key = "${WallpaperGlass.key}|${CustomWallpaper.active}|${CustomWallpaper.version}|${screen.width}x${screen.height}|${(strength * 4).roundToInt()}"
-        if (key == wantedFor) return
+        if (key == wantedFor && (!needClear || hasClearBuilt)) return
+        val wantClear = needClear || (key == wantedFor && hasClearBuilt)
         // Новые параметры важнее: прежняя сборка отменяется, собирается по последним
         wantedFor = key
+        hasClearBuilt = wantClear
+        needsReensure = false
         job?.cancel()
         val app = context.applicationContext
+        retrySystemAt = Long.MAX_VALUE
         job = scope.launch {
+            var missedImage = false
             val built = withContext(Dispatchers.Default) {
-                runCatching { build(app, screen, strength) }.onFailure { android.util.Log.w("LiquidGlass", "wallpaper blur failed", it) }.getOrNull()
+                runCatching { build(app, screen, strength, wantClear) { missedImage = true } }
+                    .onFailure { android.util.Log.w("LiquidGlass", "wallpaper blur failed", it) }
+                    .getOrNull()
             }
             if (wantedFor != key) return@launch
+            // No polling. Recheck a failed read only on a later return to the launcher.
+            if (missedImage || built == null) retrySystemAt = android.os.SystemClock.elapsedRealtime() + 30_000L
             if (built != null) {
                 frame = built.first
                 clear = built.second
             } else {
                 wantedFor = null
+                hasClearBuilt = false
             }
         }
     }
 
-    private fun build(context: Context, screen: IntSize, strength: Float): Pair<Frame, Frame?> {
+    private suspend fun build(
+        context: Context, screen: IntSize, strength: Float, needClear: Boolean, onMiss: () -> Unit,
+    ): Pair<Frame, Frame?> {
         val wm = WallpaperManager.getInstance(context)
         // Картинку обоев система отдаёт только с доступом ко всем файлам и только у статичных обоев.
         // У живых обоев её нет: тогда стекло видит размытый градиент из цветов обоев
         // Свои обои лаунчера важнее системных: именно их видно под стеклом
-        val custom = if (CustomWallpaper.active) {
-            CustomWallpaper.decode(CustomWallpaper.file(context), screen)?.let { android.graphics.drawable.BitmapDrawable(context.resources, it) }
+        val decodeDiv = if (needClear) CLEAR_DOWNSCALE else DOWNSCALE
+        val customBitmap = if (CustomWallpaper.active) {
+            CustomWallpaper.decode(
+                CustomWallpaper.file(context),
+                IntSize(max(1, screen.width / decodeDiv), max(1, screen.height / decodeDiv)),
+            )
         } else null
-        val drawable = custom ?: if (WallpaperGlass.hasAccess() && wm.wallpaperInfo == null) {
-            runCatching { wm.drawable }.getOrNull()
+        val custom = customBitmap?.let { android.graphics.drawable.BitmapDrawable(context.resources, it) }
+        val drawable = custom ?: if (WallpaperGlass.hasAccess()) {
+            readStaticWallpaper(
+                isLive = { wm.wallpaperInfo != null },
+                onMiss = onMiss,
+                read = { wm.drawable?.takeIf { it.intrinsicWidth > 0 && it.intrinsicHeight > 0 } },
+            )
         } else null
         val sw: Int
         val sh: Int
         val wallWidth: Float
         val small: Bitmap
         var sharp: Frame? = null
-        if (drawable != null && drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
-            // Система вписывает обои по высоте экрана; если они уже экрана — по ширине
-            var dh = screen.height.toFloat()
-            var dw = drawable.intrinsicWidth * dh / drawable.intrinsicHeight
-            if (dw < screen.width) {
-                dw = screen.width.toFloat()
-                dh = drawable.intrinsicHeight * dw / drawable.intrinsicWidth
+        try {
+            if (drawable != null && drawable.intrinsicWidth > 0 && drawable.intrinsicHeight > 0) {
+                // Система вписывает обои по высоте экрана; если они уже экрана — по ширине
+                var dh = screen.height.toFloat()
+                var dw = drawable.intrinsicWidth * dh / drawable.intrinsicHeight
+                if (dw < screen.width) {
+                    dw = screen.width.toFloat()
+                    dh = drawable.intrinsicHeight * dw / drawable.intrinsicWidth
+                }
+                sw = max(1, (dw / DOWNSCALE).roundToInt())
+                sh = max(1, (dh / DOWNSCALE).roundToInt())
+                wallWidth = dw
+                small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+                if (custom != null && !custom.bitmap.hasAlpha()) small.setHasAlpha(false)
+                drawable.setBounds(0, 0, sw, sh)
+                drawable.draw(Canvas(small))
+                if (needClear) {
+                    // Для жидкого стекла: половинное разрешение и едва заметное смягчение — сквозь стекло всё видно чётко
+                    val cw = max(1, (dw / CLEAR_DOWNSCALE).roundToInt())
+                    val ch = max(1, (dh / CLEAR_DOWNSCALE).roundToInt())
+                    val clearBitmap = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
+                    if (custom != null && !custom.bitmap.hasAlpha()) clearBitmap.setHasAlpha(false)
+                    drawable.setBounds(0, 0, cw, ch)
+                    drawable.draw(Canvas(clearBitmap))
+                    val soft = (strength * 1.5f).roundToInt().coerceIn(0, 4)
+                    if (soft > 0) BoxBlur.blur(clearBitmap, soft)
+                    val clearReady = clearBitmap.copy(Bitmap.Config.HARDWARE, false) ?: clearBitmap
+                    if (clearReady !== clearBitmap) clearBitmap.recycle()
+                    sharp = Frame(clearReady.asImageBitmap(), scale = cw / dw, wallWidth = dw)
+                }
+            } else {
+                sw = max(1, screen.width / DOWNSCALE)
+                sh = max(1, screen.height / DOWNSCALE)
+                wallWidth = screen.width.toFloat()
+                small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+                val colors = runCatching { wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) }.getOrNull()
+                val a = colors?.primaryColor?.toArgb() ?: 0xFF3A4A5A.toInt()
+                val b = colors?.secondaryColor?.toArgb() ?: a
+                val c = colors?.tertiaryColor?.toArgb() ?: b
+                Canvas(small).drawPaint(Paint().apply {
+                    shader = LinearGradient(0f, 0f, sw * 0.4f, sh.toFloat(), intArrayOf(b, a, c), null, Shader.TileMode.CLAMP)
+                })
             }
-            sw = max(1, (dw / DOWNSCALE).roundToInt())
-            sh = max(1, (dh / DOWNSCALE).roundToInt())
-            wallWidth = dw
-            small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-            if (custom != null && !custom.bitmap.hasAlpha()) small.setHasAlpha(false)
-            drawable.setBounds(0, 0, sw, sh)
-            drawable.draw(Canvas(small))
-            // Для жидкого стекла: половинное разрешение и едва заметное смягчение — сквозь стекло всё видно чётко
-            val cw = max(1, (dw / CLEAR_DOWNSCALE).roundToInt())
-            val ch = max(1, (dh / CLEAR_DOWNSCALE).roundToInt())
-            val clearBitmap = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888)
-            drawable.setBounds(0, 0, cw, ch)
-            drawable.draw(Canvas(clearBitmap))
-            val soft = (strength * 1.5f).roundToInt().coerceIn(0, 4)
-            if (soft > 0) BoxBlur.blur(clearBitmap, soft)
-            val clearReady = clearBitmap.copy(Bitmap.Config.HARDWARE, false) ?: clearBitmap
-            sharp = Frame(clearReady.asImageBitmap(), scale = cw / dw, wallWidth = dw)
-        } else {
-            sw = max(1, screen.width / DOWNSCALE)
-            sh = max(1, screen.height / DOWNSCALE)
-            wallWidth = screen.width.toFloat()
-            small = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
-            val colors = runCatching { wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM) }.getOrNull()
-            val a = colors?.primaryColor?.toArgb() ?: 0xFF3A4A5A.toInt()
-            val b = colors?.secondaryColor?.toArgb() ?: a
-            val c = colors?.tertiaryColor?.toArgb() ?: b
-            Canvas(small).drawPaint(Paint().apply {
-                shader = LinearGradient(0f, 0f, sw * 0.4f, sh.toFloat(), intArrayOf(b, a, c), null, Shader.TileMode.CLAMP)
-            })
+        } finally {
+            customBitmap?.recycle()
         }
-        val radius = (11f * strength).roundToInt().coerceIn(1, 28)
+        val radius = (8f * strength).roundToInt().coerceIn(1, 20)
         if (radius > 0) BoxBlur.blur(small, radius)
         val ready = small.copy(Bitmap.Config.HARDWARE, false) ?: small
-        android.util.Log.i("LiquidGlass", "wallpaper blurred: ${sw}x$sh r=$radius source=${if (drawable != null) "image" else "colors"}")
+        if (ready !== small) small.recycle()
+        android.util.Log.i("LiquidGlass", "wallpaper blurred: ${sw}x$sh r=$radius clear=$needClear source=${if (drawable != null) "image" else "colors"}")
         return Frame(ready.asImageBitmap(), scale = sw / wallWidth, wallWidth = wallWidth) to sharp
     }
 
     /** Разрешение обоев под жидким стеклом: половина экрана — чётко, а памяти вчетверо меньше. */
     private const val CLEAR_DOWNSCALE = 2
 
+    fun releaseForBackground() {
+        val hadContent = frame != null || clear != null || wantedFor != null
+        job?.cancel()
+        wantedFor = null
+        hasClearBuilt = false
+        frame = null
+        clear = null
+        if (hadContent) needsReensure = true
+    }
+
+    internal fun consumeNeedsReensure(): Boolean {
+        if (!needsReensure) return false
+        needsReensure = false
+        return true
+    }
+
     fun invalidate() {
         job?.cancel()
         wantedFor = null
+        hasClearBuilt = false
+        needsReensure = false
+        retrySystemAt = Long.MAX_VALUE
         frame = null
         clear = null
     }
+}
+
+// Android may temporarily return no drawable during a wallpaper change or after an update.
+// Only retry a missing static image. Never substitute a live wallpaper's preview or default image.
+internal suspend fun <T> readStaticWallpaper(
+    isLive: () -> Boolean,
+    read: () -> T?,
+    wait: suspend (Long) -> Unit = { kotlinx.coroutines.delay(it) },
+    onMiss: () -> Unit = {},
+): T? {
+    for (delayMs in longArrayOf(0L, 300L, 1200L)) {
+        if (delayMs > 0) wait(delayMs)
+        try {
+            if (isLive()) return null
+            read()?.let { return it }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: SecurityException) {
+            return null
+        } catch (_: RuntimeException) {
+            // The wallpaper service can be restarting. Fall back to the palette after the last try.
+        }
+    }
+    onMiss()
+    return null
 }
 
 /** Тройное box-размытие (по виду близко к гауссову) в фоновом потоке, на маленьком растре — миллисекунды. */
@@ -273,12 +362,62 @@ internal object BoxBlur {
     }
 }
 
+@androidx.annotation.RequiresApi(33)
+internal fun warmLiquidShader() {
+    runCatching { RuntimeShader(LIQUID_AGSL) }
+}
+
+@androidx.annotation.RequiresApi(33)
+internal fun androidx.compose.ui.draw.CacheDrawScope.panelShader(
+    top: Shader?, under: Shader?, rounded: androidx.compose.ui.geometry.RoundRect?, radius: Float,
+    fluidity: Float, strength: Float, fill: Color, calm: Boolean = false,
+    contextMenu: Boolean = false, overlay: Boolean = false,
+    depth: GlassDepth = GlassDepth.STANDARD,
+): RuntimeShader {
+    val empty = if (top == null || under == null)
+        LinearGradient(0f, 0f, 1f, 0f, 0, 0, Shader.TileMode.CLAMP) else null
+    return RuntimeShader(LIQUID_AGSL).apply {
+        setInputShader("image", top ?: checkNotNull(empty))
+        setInputShader("under", under ?: checkNotNull(empty))
+        setFloatUniform("size", size.width, size.height)
+        setFloatUniform(
+            "radii", radius, rounded?.topRightCornerRadius?.x ?: radius,
+            rounded?.bottomRightCornerRadius?.x ?: radius, rounded?.bottomLeftCornerRadius?.x ?: radius,
+        )
+        val half = min(size.width, size.height) / 2f
+        // Ползунок текучести хранит 1.5 при 100 %. В центре и на кромке
+        // одна сила линзы, с ограничением сдвига по длинной оси.
+        val amount = (fluidity / 1.5f).coerceIn(0f, 2f)
+        val power = when {
+            calm -> 0.17f
+            else -> 0.32f
+        } * amount
+        val reach = min(half * 0.65f, 48.dp.toPx()) * amount
+        setFloatUniform("lensStrength",
+            min(power, reach / max(1f, size.width * 0.5f)),
+            min(power, reach / max(1f, size.height * 0.5f)))
+        val band = (if (calm) 22 else 36).dp.toPx()
+        setFloatUniform("band", min(band, half * 0.82f).coerceAtLeast(1f))
+        val edgeShift = min((if (calm) 8 else 18).dp.toPx(), half * 0.38f)
+        setFloatUniform("bendPx", edgeShift * amount)
+        // Dock and large folders retain the specular rim without a shaded inner bevel.
+        setFloatUniform("edgeShading", if (depth == GlassDepth.HOME_TILE) 0f else 1f)
+        setFloatUniform("chroma", if (calm || contextMenu) 0f else 0.04f)
+        setFloatUniform("spec", if (contextMenu) 0f else (strength * if (calm) 1.1f else 1f).coerceIn(0f, 1.5f))
+        setFloatUniform("overlay", if (overlay) 1f else 0f)
+        setFloatUniform("sheen", if (calm) strength else 0f)
+        setFloatUniform("useImage", if (top != null) 1f else 0f)
+        setFloatUniform("useUnder", if (under != null) 1f else 0f)
+        setFloatUniform("tint", fill.red, fill.green, fill.blue, fill.alpha)
+    }
+}
+
 /**
  * Жидкое стекло (Android 13+, AGSL), как в iOS 26. Сквозь стекло обои видны ЧЁТКО — это не матовая панель.
- *  - центр чуть увеличивает то, что под ним (zoom < 1);
- *  - у кромки картинка преломляется: берётся снаружи панели, по круговому профилю толстого стекла;
+ *  - выпуклая середина увеличивает фон, плавно возвращаясь к исходному масштабу у граней;
+ *  - у кромки фон загибается внутрь по круговому профилю толстого стекла;
  *  - преломление разлагает свет: красный, зелёный и синий сдвинуты по-разному — радужная кромка;
- *  - блики только на углах: яркий у верхнего-левого, слабее у нижнего-правого, к серединам сторон гаснут.
+ *  - мягкий свет внутри линзы. Тонкую кромку поверх неё рисует [panelEdge].
  * Без картинки обоев (живые обои) стекло прозрачное: системные обои видны сквозь окно лаунчера как есть,
  * а толщину выдают кромка, лёгкая тень с дальней от света стороны и блики.
  */
@@ -288,12 +427,12 @@ uniform float2 size;
 uniform float4 radii;
 uniform float band;
 uniform float bendPx;
-uniform float zoom;
+uniform float edgeShading;
+uniform float2 lensStrength;
 uniform float chroma;
 uniform float spec;
 uniform float useImage;
 uniform float4 tint;
-uniform float dp;
 uniform shader under;
 uniform float useUnder;
 uniform float sheen;
@@ -313,15 +452,20 @@ half4 main(float2 fc) {
     float2 q = abs(p) - hb + r;
     float2 qm = max(q, 0.0);
     float d = min(max(q.x, q.y), 0.0) + length(qm) - r;
-    // Глубже полосы преломления — ровное стекло: одна выборка, без расчёта кромки. Это почти вся площадь панели,
-    // поэтому шейдер стоит почти как обычная картинка
+    // У прямоугольной линзы спад по каждой оси свой. В центре меняется масштаб,
+    // а на границе и смещение, и его производная равны нулю.
+    float2 uv = p / max(hb, float2(1.0));
+    float2 dome = max(1.0 - uv * uv, float2(0.0));
+    float weight = dome.x * dome.y;
+    float2 base = fc - p * lensStrength * (weight * weight);
+    // В середине нужна только одна выборка уже преломлённого фона.
     if (d <= -band) {
         float top0 = clamp(0.5 - p.y / max(size.y, 1.0), 0.0, 1.0);
         float lift = sheen * 0.07 * top0 * top0;
         // Слой поверх своей подложки (карточки, пункты): внутри только мягкий свет, подложка и текст видны
         if (overlay > 0.5) return half4(half3(lift), half(lift));
         if (useImage > 0.5) {
-            half4 c = back(hb + p * zoom);
+            half4 c = back(base);
             float3 cRgb = float3(c.rgb);
             float cLuma = dot(cRgb, float3(0.2126, 0.7152, 0.0722));
             cRgb = clamp(mix(float3(cLuma), cRgb, 1.10), 0.0, 1.0);
@@ -346,35 +490,36 @@ half4 main(float2 fc) {
         a = bend * max(-facing, 0.0) * 0.25;
         col = float3(0.0);
     } else if (useImage > 0.5) {
-        float2 base = hb + p * zoom;
-        float2 off = n * bend * bendPx;
+        float2 off = -n * bend * bendPx;
         half4 mid = back(base + off);
         float3 img = float3(mid.rgb);
-        if (chroma > 0.0) {
+        if (chroma > 0.0 && bend * bendPx > 0.5) {
             img.r = back(base + off * (1.0 + chroma)).r;
             img.b = back(base + off * (1.0 - chroma)).b;
         }
         float luma = dot(img, float3(0.2126, 0.7152, 0.0722));
-        img = clamp(mix(float3(luma), img, 1.14), 0.0, 1.0);
-        img *= 1.0 + 0.14 * bend * facing;
+        img = clamp(mix(float3(luma), img, 1.10 + 0.04 * bend), 0.0, 1.0);
+        img *= 1.0 + edgeShading * 0.14 * bend * facing;
         // Картинка в премультиплицированном виде: под стеклом могут быть прозрачные места (живые обои)
         float ia = mid.a;
         a = ia * (1.0 - tint.a) + tint.a;
         col = (img * (1.0 - tint.a) + tint.rgb * tint.a) / max(a, 0.0001);
+    } else if (edgeShading < 0.5) {
+        a = tint.a;
+        col = tint.rgb;
     } else {
-        float shade = bend * max(-facing, 0.0);
+        // Light glass without a readable wallpaper needs a translucent edge, not a black bevel.
+        float pale = smoothstep(0.65, 0.96, min(tint.r, min(tint.g, tint.b)));
+        float shade = bend * max(-facing, 0.0) * (1.0 - 0.92 * pale);
         a = clamp(tint.a + bend * 0.10 + shade * 0.10, 0.0, 1.0);
         col = mix(tint.rgb, float3(0.0), clamp(shade * 0.7, 0.0, 1.0));
     }
-    float rim = clamp(1.0 + d / (1.6 * dp), 0.0, 1.0);
-    float corner = pow(max(facing, 0.0), 5.0) + 0.65 * pow(max(-facing, 0.0), 5.0);
-    float glow = spec * (rim * (0.06 + 1.3 * corner) + bend * 0.32 * pow(max(facing, 0.0), 3.0)
-        + bend * 0.14 * pow(max(-facing, 0.0), 3.0));
+    float glow = spec * bend * (0.23 * pow(max(facing, 0.0), 3.0)
+        + 0.10 * pow(max(-facing, 0.0), 3.0));
     // Мягкий свет сверху у матовых панелей: стекло «ловит» свет верхней частью
     float top = clamp(0.5 - p.y / max(size.y, 1.0), 0.0, 1.0);
     glow += sheen * 0.07 * top * top;
-    // Слой поверх подложки: чёткая светлая грань по всему краю и лёгкое свечение толщи стекла у кромки
-    if (overlay > 0.5) glow += spec * (rim * 0.22 + bend * 0.06 * (0.6 + 0.4 * facing));
+    if (overlay > 0.5) glow += spec * bend * 0.06 * (0.6 + 0.4 * facing);
     float outA = clamp(a + glow, 0.0, 1.0);
     float3 outC = min(col * a + float3(glow), float3(outA));
     return half4(half3(outC), half(outA));
@@ -385,18 +530,21 @@ half4 main(float2 fc) {
 @Stable
 private class GlassPosition {
     var offset by mutableStateOf(Offset.Zero)
+    var scale by mutableStateOf(Offset(1f, 1f))
 }
 
 /**
  * Поверхность в стиле текущей темы — единая для дока, папок, меню, поиска, виджетов, настроек.
  *  - Liquid Glass: прозрачное жидкое стекло ([LIQUID_AGSL]): чёткие обои с увеличением, преломлением
- *    и радужной кромкой, блики только на углах. Тонировка — едва заметная, только для читаемости.
+ *    и градиентной кромкой. Тонировка — едва заметная, только для читаемости.
  *  - Material 3 Expressive: матовая тональная панель на сильно размытых обоях, без бликов.
  *  - Material You Lite: сплошная непрозрачная поверхность, без размытия и полупрозрачности.
  * [overBlur] — под панелью уже размытый слой (открытая папка, меню приложений, настройки) или другое стекло:
  *  обои не подкладываются, видно то, что под панелью.
  * [color] — базовый цвет панели в темах Expressive и Lite; [alpha] — его плотность в Expressive.
  */
+enum class GlassDepth { STANDARD, MENU, CONTEXT_MENU, HOME_TILE }
+
 @Composable
 fun LiquidSurface(
     shape: Shape,
@@ -415,11 +563,12 @@ fun LiquidSurface(
     frosted: Boolean = false,
     tintAlphaOverride: Float? = null,
     clearTint: Color? = null,
+    depth: GlassDepth = GlassDepth.STANDARD,
     content: @Composable BoxScope.() -> Unit,
 ) {
     Box(
         modifier
-            .liquidGlass(shape, color, alpha, overBlur, shadow, frosted, tintAlphaOverride = tintAlphaOverride, clearTint = clearTint)
+            .liquidGlass(shape, color, alpha, overBlur, shadow, frosted, tintAlphaOverride = tintAlphaOverride, clearTint = clearTint, depth = depth)
             // Содержимое не обрезается: вложенная жидкая кнопка (строка поиска в доке), когда её тянут,
             // выходит за край панели поверх интерфейса. Нажатие обрезается по форме внутри кнопки
             .then(if (blockTouches) Modifier.pointerInput(Unit) { } else Modifier),
@@ -450,28 +599,116 @@ fun Modifier.liquidGlass(
     /** Явная плотность тонировки для всплывающих меню iOS 26 поверх стола (чтобы текст всегда читался). */
     tintAlphaOverride: Float? = null,
     clearTint: Color? = null,
+    depth: GlassDepth = GlassDepth.STANDARD,
 ): Modifier {
     val spec = LocalThemeSpec.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val settings = LocalSettings.current
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val glass = spec.glass
-    // Настоящее жидкое стекло библиотеки liquid: преломляет реальные пиксели под собой (обои, а над столом — и стол).
-    // Слой поверх своей подложки (карточки, кнопки) остаётся на своём шейдере — ему нужна только кромка
+    val contextMenu = glass && depth == GlassDepth.CONTEXT_MENU
+    val flatMenu = glass && dark && depth == GlassDepth.MENU
+    // A flat panel still catches light along the outline. Keep the rim separate from the lens.
+    val menuRim = if (flatMenu || contextMenu) Modifier.menuEdge(shape, settings.glassHighlightStrength) else Modifier
+    if (flatMenu && LocalBackdrop.current == null) {
+        val surface = if (frosted) color else clearTint ?: color
+        return then(menuRim).background(surface.copy(alpha = if (fx.lite) 0.96f else tintAlphaOverride ?: 0.84f), shape)
+    }
+    if (spec.lite || fx.lite) {
+        if (overlay) return this
+        val fillColor = when {
+            spec.lite -> color
+            glass -> {
+                val baseColor = if (frosted) color else clearTint ?: if (dark) Color(0xFF14161D) else Color(0xFFF6F7FB)
+                val baseAlpha = when {
+                    frosted -> (tintAlphaOverride ?: 0.96f).coerceAtLeast(0.96f)
+                    tintAlphaOverride != null -> tintAlphaOverride.coerceAtLeast(0.44f)
+                    else -> (0.46f + settings.glassOpacity * 0.24f).coerceIn(0.46f, 0.68f)
+                }
+                baseColor.copy(alpha = baseAlpha)
+            }
+            else -> color.copy(alpha = alpha.coerceAtLeast(0.92f))
+        }
+        val borderColor = if (glass) {
+            val useLightRim = dark
+            (if (useLightRim) Color.White else Color.Black).copy(
+                alpha = ((if (useLightRim) 0.16f else 0.10f) * settings.glassHighlightStrength).coerceIn(0f, 1f),
+            )
+        } else Color.Transparent
+        return then(menuRim).drawWithCache {
+            if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
+            val outline = shape.createOutline(size, layoutDirection, this)
+            val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = fillColor.toArgb() }
+            val strokePx = if (glass) 1.dp.toPx() else 0f
+            val rimPaint = if (glass && !flatMenu && !contextMenu) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = strokePx
+                this.color = borderColor.toArgb()
+            } else null
+            val rounded = (outline as? Outline.Rounded)?.roundRect?.takeIf { it.isSimple }
+            val radius = rounded?.topLeftCornerRadius?.x ?: 0f
+            val path = if (rounded == null && outline !is Outline.Rectangle) {
+                Path().apply { addOutline(outline) }.asAndroidPath()
+            } else null
+            val inset = strokePx * 0.5f
+            val rect = RectF(inset, inset, size.width - inset, size.height - inset)
+            val innerRadius = (radius - inset).coerceAtLeast(0f)
+            val sx = if (size.width > strokePx) (size.width - strokePx) / size.width else 1f
+            val sy = if (size.height > strokePx) (size.height - strokePx) / size.height else 1f
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.5f
+            onDrawWithContent {
+                drawIntoCanvas { cv ->
+                    val c = cv.nativeCanvas
+                    when {
+                        path != null -> {
+                            c.drawPath(path, fillPaint)
+                            rimPaint?.let { p ->
+                                val save = c.save()
+                                c.scale(sx, sy, cx, cy)
+                                c.drawPath(path, p)
+                                c.restoreToCount(save)
+                            }
+                        }
+                        rounded != null -> {
+                            c.drawRoundRect(0f, 0f, size.width, size.height, radius, radius, fillPaint)
+                            rimPaint?.let { c.drawRoundRect(rect, innerRadius, innerRadius, it) }
+                        }
+                        else -> {
+                            c.drawRect(0f, 0f, size.width, size.height, fillPaint)
+                            rimPaint?.let { c.drawRect(rect, it) }
+                        }
+                    }
+                }
+                drawContent()
+            }
+        }
+    }
     val overHome = LocalBackdrop.current != null
-    // Вложенное прозрачное стекло (строка поиска в доке, плитки в меню, чипсы часов) уже лежит на стекле
-    // библиотеки — ему хватает лёгкого шейдера по картинке обоев, без своего слоя-эффекта на каждом кадре
-    val nestedClear = overBlur && !frosted
-    // Над столом (меню, папки) — снимок стола один раз и свой шейдер: библиотека на каждом кадре перерисовывала
-    // в каждую панель меню весь стол с виджетами — пики до 60 мс на кадр
-    val libState = if (glass && !overlay && !nestedClear && !overHome && Build.VERSION.SDK_INT >= 33) LocalWallLiquid.current else null
+    // Свои статичные обои читаем напрямую с полным профилем линзы. У экрана блокировки,
+    // библиотеки приложений и размытого меню собственные источники — оставляем их живой слой.
+    val wall = if (glass && !contextMenu && !overlay && !overHome && Build.VERSION.SDK_INT >= 33) LocalWallLiquid.current else null
+    val libState = if (wall === LocalSharpWall.current) null else wall
     if (libState != null) return libraryGlass(
         libState, shape, color, frosted, overBlur, dark,
         settings.glassOpacity, settings.glassHighlightStrength, settings.glassFluidity, tintAlphaOverride, clearTint,
     )
-    if (!spec.lite && !overlay) {
+    val lockWall = if (glass && !overlay) LocalLockGlassWall.current else null
+    if (lockWall != null && Build.VERSION.SDK_INT >= 33) {
+        val plate = if (frosted) color else clearTint ?: transparentIconPlate(dark)
+        val fill = plate.copy(alpha = tintAlphaOverride ?: transparentIconPlate(dark).alpha)
+        return lockIconGlass(lockWall, shape, fill, settings.glassFluidity)
+    }
+    val needsBlurredFrame = !spec.lite && !overlay && (
+        (!glass && !overBlur) || ((overHome || contextMenu) && frosted)
+    )
+    val needsClearFrame = !spec.lite && !overlay && glass && !CustomWallpaper.active && !(frosted && overBlur && wall == null)
+    if (needsBlurredFrame || needsClearFrame) {
         val context = LocalContext.current
         val screen = LocalWindowInfo.current.containerSize
-        LaunchedEffect(screen, settings.blurStrength, WallpaperGlass.key) { WallpaperBlur.ensure(context, screen, settings.blurStrength) }
+        LaunchedEffect(screen, settings.blurStrength, WallpaperGlass.key, needsClearFrame) {
+            WallpaperBlur.ensure(context, screen, settings.blurStrength, needClear = needsClearFrame)
+        }
     }
     val position = remember { GlassPosition() }
     val screenWidth = LocalWindowInfo.current.containerSize.width.toFloat()
@@ -504,12 +741,10 @@ fun Modifier.liquidGlass(
     // + размытые обои, чтобы плашка размывала И обои, И значки/виджеты прямо под собой!
     val blurredSnap = if ((frosted || !glass) && homeBackdrop != null) homeBackdrop.blurredSnapshot else null
     val snapshot = if (!glass) blurredSnap else (blurredSnap ?: rawSnapshot)
-    val snapScaleX = if (blurredSnap != null && rawSnapshot != null && blurredSnap.width > 0) {
-        rawSnapshot.width.toFloat() / blurredSnap.width.toFloat()
-    } else 1f
-    val snapScaleY = if (blurredSnap != null && rawSnapshot != null && blurredSnap.height > 0) {
-        rawSnapshot.height.toFloat() / blurredSnap.height.toFloat()
-    } else 1f
+    val srcW = homeBackdrop?.sourceWidth?.takeIf { it > 0 }?.toFloat() ?: rawSnapshot?.width?.toFloat() ?: 0f
+    val srcH = homeBackdrop?.sourceHeight?.takeIf { it > 0 }?.toFloat() ?: rawSnapshot?.height?.toFloat() ?: 0f
+    val snapScaleX = if (snapshot != null && snapshot.width > 0 && srcW > 0f) srcW / snapshot.width.toFloat() else 1f
+    val snapScaleY = if (snapshot != null && snapshot.height > 0 && srcH > 0f) srcH / snapshot.height.toFloat() else 1f
     // Тонировка стекла: у прозрачных панелей — только для читаемости; у матовых — плотнее, а без картинки
     // обоев (живые обои) ещё плотнее: под панелью тогда видно значки и виджеты стола
     val tintAlpha = tintAlphaOverride ?: when {
@@ -541,37 +776,52 @@ fun Modifier.liquidGlass(
     val frame: WallpaperBlur.Frame? = when {
         spec.lite || overlay -> null
         !glass -> if (overBlur) null else WallpaperBlur.frame
-        overHome -> if (frosted) (WallpaperBlur.frame ?: clearFrame) else clearFrame
-        frosted && overBlur -> null
+        overHome || contextMenu -> if (frosted) (WallpaperBlur.frame ?: clearFrame) else clearFrame
+        frosted && overBlur && wall == null -> null
         else -> clearFrame
     }
-    val zoom = when {
-        frosted && homeBackdrop != null -> 0.94f
-        frosted -> 1f
-        // Над столом — заметное увеличение: значки под меню выглядят как сквозь толстую линзу
-        homeBackdrop != null -> 0.9f
-        // Вложенное прозрачное стекло — тоже линза, чуть слабее, чем у панели под ним
-        overBlur -> 0.92f
-        // Заметное увеличение всего, что под стеклом, — как у толстой линзы
-        else -> 0.86f
-    }
-    // Матовые панели с текстом (настройки, меню, плитки) — спокойное дорогое стекло: без радужной кромки,
-    // преломление только тонкой полосой у края, мягкий свет сверху. Радуга и сильная линза — у дока, поиска, часов
     val calm = frosted && homeBackdrop == null
     return this
-        .then(if (frame != null) Modifier.onGloballyPositioned { position.offset = it.localToWindow(Offset.Zero) } else Modifier)
+        .then(if (glass && !flatMenu && !contextMenu) Modifier.panelEdge(shape, strength) else menuRim)
+        .then(if (frame != null || homeBackdrop != null) Modifier.onGloballyPositioned {
+            position.offset = it.localToWindow(Offset.Zero)
+            // При нажатии панель тянется за пальцем. Фон остаётся в координатах окна.
+            if (liquid && it.size.width > 0 && it.size.height > 0) {
+                val w = it.size.width.toFloat()
+                val h = it.size.height.toFloat()
+                val span = it.localToWindow(Offset(w, h)) - position.offset
+                position.scale = Offset((span.x / w).coerceAtLeast(0.01f), (span.y / h).coerceAtLeast(0.01f))
+            }
+        } else Modifier)
         .drawWithCache {
             // Читаем актуальный кадр размытия внутри drawWithCache, чтобы смена «Силы размытия» мгновенно обновляла шейдер
             val liveFrame = if (!spec.lite && !overlay && !glass && !overBlur) WallpaperBlur.frame else frame
             if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
             val outline = shape.createOutline(size, layoutDirection, this)
             val rounded = (outline as? Outline.Rounded)?.roundRect
-            val radius = rounded?.topLeftCornerRadius?.x ?: 0f
+            // A generic outline has no RoundRect. Give the optical lens an equivalent
+            // radius so the highlights and refraction follow the continuous dock corners.
+            val radius = rounded?.topLeftCornerRadius?.x ?: when (shape) {
+                IosDockShape -> size.minDimension * 0.338f
+                IosIconShape -> size.minDimension * 0.221f
+                else -> 0f
+            }
             val path = Path().apply { addOutline(outline) }.asAndroidPath()
             fun android.graphics.Canvas.shape(paint: Paint) {
                 drawPath(path, paint)
             }
-            val stroke = 1.dp.toPx()
+            // Эллиптическая тень плавно сходит на нет и по бокам, и снизу.
+            val shadowH = min(12.dp.toPx(), size.height * 0.2f)
+            val shadowRect = RectF(0f, size.height - shadowH, size.width, size.height + shadowH)
+            val shadowPaint = if (glass && shadow && !overBlur) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                shader = RadialGradient(0f, 0f, 1f,
+                    android.graphics.Color.argb(if (dark) 44 else 26, 0, 0, 0), 0, Shader.TileMode.CLAMP).apply {
+                    setLocalMatrix(Matrix().apply {
+                        setScale(size.width * 0.5f, shadowH)
+                        postTranslate(size.width * 0.5f, size.height)
+                    })
+                }
+            } else null
             val wallMatrix = Matrix()
             val wallShader = liveFrame?.let { BitmapShader(it.image.asAndroidBitmap(), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP) }
             val snapMatrix = Matrix()
@@ -579,74 +829,56 @@ fun Modifier.liquidGlass(
             // Верхняя картинка — снимок стола, нижняя — обои; без снимка стола обои становятся верхней
             val top: Shader? = snapShader ?: wallShader
             val under: Shader? = if (snapShader != null) wallShader else null
-            // Жидкое стекло одним шейдером: картинка, преломление, тонировка, кромка и блики — без промежуточных слоёв
-            val liquidShader = if (liquid && Build.VERSION.SDK_INT >= 33) {
-                RuntimeShader(LIQUID_AGSL).apply {
-                    val empty = LinearGradient(0f, 0f, 1f, 0f, 0, 0, Shader.TileMode.CLAMP)
-                    setInputShader("image", top ?: empty)
-                    setInputShader("under", under ?: empty)
-                    setFloatUniform("size", size.width, size.height)
-                    setFloatUniform(
-                        "radii", radius, rounded?.topRightCornerRadius?.x ?: 0f,
-                        rounded?.bottomRightCornerRadius?.x ?: 0f, rounded?.bottomLeftCornerRadius?.x ?: 0f,
-                    )
-                    val half = min(size.width, size.height) / 2f
-                    val band = if (calm) 18.dp else if (frosted) 30.dp else 48.dp
-                    val bend = if (calm) 4.dp else if (frosted) 16.dp else 26.dp
-                    setFloatUniform("band", min(band.toPx(), half * 0.95f).coerceAtLeast(1f))
-                    setFloatUniform("bendPx", min(bend.toPx() * fluidity, half * 0.85f))
-                    setFloatUniform("zoom", 1f + (zoom - 1f) * fluidity)
-                    setFloatUniform("chroma", (if (calm) 0f else if (frosted) 0.28f else 0.24f) * fluidity)
-                    setFloatUniform("spec", (strength * if (calm) 1.1f else 1f).coerceIn(0f, 1.5f))
-                    setFloatUniform("overlay", if (overlay) 1f else 0f)
-                    setFloatUniform("sheen", if (calm) 1f else 0f)
-                    setFloatUniform("useImage", if (top != null) 1f else 0f)
-                    setFloatUniform("useUnder", if (under != null) 1f else 0f)
-                    setFloatUniform("tint", fill.red, fill.green, fill.blue, fill.alpha)
-                    setFloatUniform("dp", 1.dp.toPx())
-                }
+            val liquidShader = if (liquid && !flatMenu && Build.VERSION.SDK_INT >= 33) {
+                wallShader?.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+                snapShader?.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+                panelShader(
+                    top, under, rounded, radius, fluidity, strength, fill, calm, contextMenu, overlay, depth,
+                )
             } else null
             val liquidPaint = liquidShader?.let { Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = it } }
             // Без AGSL (Android 12 и ниже) и в Expressive: размытые обои (+ размытый снимок стола под меню) и тональная заливка
             val imagePaint = if (liquidPaint == null) wallShader?.let { s -> Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { shader = s } } else null
             val snapImagePaint = if (liquidPaint == null) snapShader?.let { s -> Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply { shader = s } } else null
             val fillPaint = if (liquidPaint == null && !overlay) Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = fill.toArgb() } else null
-            val rimPaint = if (glass && liquidPaint == null) Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                style = Paint.Style.STROKE
-                strokeWidth = stroke
-                shader = Specular.cornerRim(size.width, size.height, strength, rim = if (dark) 0.05f else 0.1f)
-            } else null
-            val glossPaint = if (glass && liquidPaint == null) Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = Specular.innerGloss(size.width, size.height, strength) } else null
+            val glossPaint = if (glass && !flatMenu && !contextMenu && liquidPaint == null) Paint(Paint.ANTI_ALIAS_FLAG).apply { shader = Specular.innerGloss(size.width, size.height, strength) } else null
             var lastX = Float.NaN
             var lastY = Float.NaN
             var lastShift = Float.NaN
+            var lastScale = Offset.Zero
             var lastOrigX = Float.NaN
             var lastOrigY = Float.NaN
             onDrawWithContent {
                 drawIntoCanvas { cv ->
                     val c = cv.nativeCanvas
+                    shadowPaint?.let { c.drawOval(shadowRect, it) }
                     val pos = position.offset
+                    val scale = position.scale
                     val orig = homeBackdrop?.origin ?: Offset.Zero
                     val shift = liveFrame?.let { WallpaperBlur.parallax * (it.wallWidth - screenWidth).coerceAtLeast(0f) } ?: 0f
                     // Матрицы обновляются только при сдвиге: на неподвижном столе кадр ничего не пересчитывает
-                    if (pos.x != lastX || pos.y != lastY || shift != lastShift || orig.x != lastOrigX || orig.y != lastOrigY) {
+                    val matrixChanged = pos.x != lastX || pos.y != lastY || shift != lastShift ||
+                        scale != lastScale || orig.x != lastOrigX || orig.y != lastOrigY
+                    if (matrixChanged) {
                         lastX = pos.x
                         lastY = pos.y
                         lastShift = shift
                         lastOrigX = orig.x
                         lastOrigY = orig.y
-                        if (wallShader != null && liveFrame != null) {
-                            // Пиксель растра b ↔ точка панели p: b = (p + позиция + сдвиг листания) · scale
-                            wallMatrix.setScale(1f / liveFrame.scale, 1f / liveFrame.scale)
-                            wallMatrix.postTranslate(-(pos.x + shift), -pos.y)
+                        lastScale = scale
+                        if (wallShader != null) {
+                            wallMatrix.setScale(1f / (liveFrame.scale * scale.x), 1f / (liveFrame.scale * scale.y))
+                            wallMatrix.postTranslate(-(pos.x + shift) / scale.x, -pos.y / scale.y)
                             wallShader.setLocalMatrix(wallMatrix)
                         }
                         if (snapShader != null) {
-                            snapMatrix.setScale(snapScaleX, snapScaleY)
-                            snapMatrix.postTranslate(orig.x - pos.x, orig.y - pos.y)
+                            snapMatrix.setScale(snapScaleX / scale.x, snapScaleY / scale.y)
+                            snapMatrix.postTranslate((orig.x - pos.x) / scale.x, (orig.y - pos.y) / scale.y)
                             snapShader.setLocalMatrix(snapMatrix)
                         }
-                        if (liquidShader != null && Build.VERSION.SDK_INT >= 33) {
+                    }
+                    if (Build.VERSION.SDK_INT >= 33) {
+                        if (liquidShader != null && matrixChanged) {
                             top?.let { liquidShader.setInputShader("image", it) }
                             under?.let { liquidShader.setInputShader("under", it) }
                         }
@@ -663,13 +895,6 @@ fun Modifier.liquidGlass(
                 }
                 drawContent()
                 if (overlay && liquidPaint != null) drawIntoCanvas { cv -> cv.nativeCanvas.shape(liquidPaint) }
-                // Кромка поверх содержимого: блики на углах ловят свет и над ним
-                if (rimPaint != null) drawIntoCanvas { cv ->
-                    cv.nativeCanvas.save()
-                    cv.nativeCanvas.clipPath(path)
-                    cv.nativeCanvas.drawPath(path, rimPaint)
-                    cv.nativeCanvas.restore()
-                }
             }
         }
 }
@@ -700,8 +925,9 @@ fun ThemedSurface(
     content: @Composable () -> Unit,
 ) {
     val spec = LocalThemeSpec.current
-    val panelBlur = blurPanel && spec.accentChrome && glassEnabled()
-    if (spec.glass || panelBlur) {
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val panelBlur = !fx.lite && blurPanel && spec.accentChrome && glassEnabled()
+    if (!fx.lite && (spec.glass || panelBlur)) {
         val click = if (onClick != null) Modifier.clickable(
             interactionSource = interactionSource,
             indication = androidx.compose.material3.ripple(),
@@ -716,15 +942,24 @@ fun ThemedSurface(
         }
         return
     }
-    val elevation = if (spec.shadows) shadowElevation else 0.dp
+    val elevation = if (spec.shadows && !fx.lite) shadowElevation else 0.dp
+    val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val border = if (spec.glass && fx.lite) {
+        androidx.compose.foundation.BorderStroke(
+            0.75.dp,
+            (if (dark) Color.White else Color.Black).copy(alpha = if (dark) 0.14f else 0.08f),
+        )
+    } else null
+    val resolvedColor = if (spec.glass && fx.lite) color.copy(alpha = if (frosted) 0.92f else 0.72f) else color
     if (onClick != null) {
         androidx.compose.material3.Surface(
-            onClick = onClick, shape = shape, color = color, contentColor = contentColor,
-            shadowElevation = elevation, interactionSource = interactionSource, modifier = modifier,
+            onClick = onClick, shape = shape, color = resolvedColor, contentColor = contentColor,
+            shadowElevation = elevation, border = border, interactionSource = interactionSource, modifier = modifier,
         ) { content() }
     } else {
         androidx.compose.material3.Surface(
-            shape = shape, color = color, contentColor = contentColor, shadowElevation = elevation, modifier = modifier,
+            shape = shape, color = resolvedColor, contentColor = contentColor,
+            shadowElevation = elevation, border = border, modifier = modifier,
         ) { content() }
     }
 }
@@ -737,7 +972,7 @@ fun ThemedSurface(
  */
 @Composable
 fun Modifier.liquidPress(enabled: Boolean = true, subtle: Boolean = false, draggablePanel: Boolean = false): Modifier {
-    if (!enabled) return this
+    if (!enabled || com.example.expressivelauncher.ui.LocalFx.current.lite) return this
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     val density = androidx.compose.ui.platform.LocalDensity.current
     val fluidity = if (LocalThemeSpec.current.glass) LocalSettings.current.glassFluidity.coerceAtMost(1.7f) else 1f
@@ -824,14 +1059,14 @@ private class LiquidPressState {
  */
 @Composable
 fun Modifier.glassControl(shape: Shape = androidx.compose.foundation.shape.CircleShape): Modifier {
-    if (!LocalThemeSpec.current.glass || Build.VERSION.SDK_INT < 33) return this
+    if (!LocalThemeSpec.current.glass || com.example.expressivelauncher.ui.LocalFx.current.lite || Build.VERSION.SDK_INT < 33) return this
     return this.liquidPress().liquidGlass(shape, overBlur = true, shadow = false, frosted = true, overlay = true)
 }
 
 /** Цвет контейнера кнопки: в Liquid Glass — полупрозрачный, сквозь него виден фон. */
 @Composable
 fun glassContainer(color: Color): Color =
-    if (LocalThemeSpec.current.glass && Build.VERSION.SDK_INT >= 33) color.copy(alpha = 0.38f) else color
+    if (LocalThemeSpec.current.glass && !com.example.expressivelauncher.ui.LocalFx.current.lite && Build.VERSION.SDK_INT >= 33) color.copy(alpha = 0.38f) else color
 
 /** Стеклянный вид кнопок Material в Liquid Glass: `with(GlassControls) { Modifier.control() }`. */
 object GlassControls {
@@ -842,6 +1077,9 @@ object GlassControls {
 
 /** Источник пикселей для стекла: обои лаунчера. null — своих обоев нет (живые обои), стекло на своём шейдере. */
 val LocalWallLiquid = androidx.compose.runtime.compositionLocalOf<io.github.fletchmckee.liquid.LiquidState?> { null }
+
+/** Совпадает с LocalWallLiquid только там, где виден исходный растр обоев лаунчера. */
+internal val LocalSharpWall = androidx.compose.runtime.compositionLocalOf<io.github.fletchmckee.liquid.LiquidState?> { null }
 
 /** Источник для стекла поверх стола (меню, папки, панели): обои и сам стол. */
 val LocalHomeLiquid = androidx.compose.runtime.compositionLocalOf<io.github.fletchmckee.liquid.LiquidState?> { null }
@@ -870,7 +1108,6 @@ private fun Modifier.libraryGlass(
     // в dp и пересчитываем под размер каждой панели: везде одинаковое, как в iOS, преломление у края
     val density = androidx.compose.ui.platform.LocalDensity.current
     var minDim by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
-    val band = with(density) { (if (frosted) 18.dp else 22.dp).toPx() }
     val shift = with(density) { (if (frosted) 8.dp else if (nested) 9.dp else 12.dp).toPx() }
     val rim = with(density) { (if (frosted) 3.dp else 3.5.dp).toPx() }
     return this
@@ -879,18 +1116,58 @@ private fun Modifier.libraryGlass(
             this.shape = shape
             frost = 0.dp
             val m = minDim.coerceAtLeast(1f)
-            // Полоса линзы — не глубже половины панели, чтобы середина оставалась ровной
-            refraction = (band / m).coerceIn(0.05f, 0.5f)
+            refraction = 0.5f
             curve = (shift * fluidity / m).coerceIn(0.005f, 0.45f)
-            edge = (rim / m * highlight.coerceIn(0.3f, 1.4f)).coerceIn(0.005f, 0.22f)
+            edge = (rim / m * highlight.coerceIn(0f, 1.4f)).coerceIn(0.005f, 0.22f)
             dispersion = (if (frosted) 0.04f else 0.09f) * fluidity
             saturation = if (frosted) 1.04f else 1.10f
             contrast = 1.06f
             tint = if (frosted) color.copy(alpha = tintAlphaOverride ?: textPanelTint(opacity))
             else (clearTint ?: if (dark) Color.Black else Color.White).copy(alpha = tintAlphaOverride ?: (opacity * 0.25f).coerceIn(0.03f, 0.25f))
         }
-        // Блики на углах, как у значков, — у всех стеклянных панелей, включая настройки
-        .cornerGlints(shape, highlight)
+        .panelEdge(shape, highlight, gloss = true)
+}
+
+/** Единая внутренняя кромка у стекла библиотеки, AGSL и панелей на старых версиях Android. */
+internal fun Modifier.menuEdge(shape: Shape, strength: Float): Modifier =
+    panelEdge(shape, strength * 0.60f, gloss = false)
+
+internal fun Modifier.panelEdge(shape: Shape, strength: Float, gloss: Boolean = false): Modifier = drawWithCache {
+    if (size.minDimension <= 0f || strength <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val rounded = (outline as? Outline.Rounded)?.roundRect?.takeIf { it.isSimple }
+    val radius = rounded?.topLeftCornerRadius?.x ?: 0f
+    val path = if (rounded == null && outline !is Outline.Rectangle)
+        Path().apply { addOutline(outline) }.asAndroidPath() else null
+    val stroke = min(Specular.edgeDp.dp.toPx(), size.minDimension * 0.5f)
+    val inset = stroke * 0.5f
+    val rect = RectF(inset, inset, size.width - inset, size.height - inset)
+    val innerRadius = (radius - inset).coerceAtLeast(0f)
+    val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = if (path == null) stroke else stroke * 2f
+        shader = Specular.panelRim(size.width, size.height, strength)
+    }
+    val light = if (gloss) Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        shader = Specular.innerGloss(size.width, size.height, strength * 0.7f)
+    } else null
+    onDrawWithContent {
+        drawContent()
+        drawIntoCanvas {
+            val c = it.nativeCanvas
+            if (path == null) {
+                if (light != null) c.drawRoundRect(0f, 0f, size.width, size.height, radius, radius, light)
+                c.drawRoundRect(rect, innerRadius, innerRadius, rim)
+            } else {
+                // У асимметричных форм оставляем только внутреннюю половину обводки.
+                if (light != null) c.drawPath(path, light)
+                val save = c.save()
+                c.clipPath(path)
+                c.drawPath(path, rim)
+                c.restoreToCount(save)
+            }
+        }
+    }
 }
 
 private fun textPanelTint(opacity: Float): Float = (0.41f + opacity * 0.4f).coerceIn(0.5f, 0.82f)
@@ -900,7 +1177,14 @@ private fun textPanelTint(opacity: Float): Float = (0.41f + opacity * 0.4f).coer
  * к серединам сторон гаснет. Поддерживает любые формы — как скруглённые прямоугольники, так и произвольные
  * контуры (цветок, печенье, клевер, ContinuousSquircle и др.).
  */
-fun Modifier.cornerGlints(shape: Shape, strength: Float = 0.85f, baseRim: Float = 0f): Modifier = this.drawWithCache {
+@Composable
+fun Modifier.cornerGlints(shape: Shape, strength: Float = 0.85f, baseRim: Float = 0f): Modifier {
+    // Callers supply the relative emphasis (e.g. pressed vs resting).
+    val gain = LocalSettings.current.glassHighlightStrength
+    return drawCornerGlints(shape, strength * gain, baseRim)
+}
+
+private fun Modifier.drawCornerGlints(shape: Shape, strength: Float, baseRim: Float): Modifier = drawWithCache {
     if (size.width <= 0f || size.height <= 0f) return@drawWithCache onDrawWithContent { drawContent() }
     val outline = shape.createOutline(size, layoutDirection, this)
     val rounded = (outline as? Outline.Rounded)?.roundRect

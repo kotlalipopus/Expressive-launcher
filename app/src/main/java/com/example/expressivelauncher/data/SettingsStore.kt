@@ -12,14 +12,17 @@ class SettingsStore(context: Context) {
     private val defaultStyle = if (
         (context.getSystemService(Context.ACTIVITY_SERVICE) as? android.app.ActivityManager)?.isLowRamDevice == true
     ) LauncherStyle.LITE else LauncherStyle.EXPRESSIVE
+    private val tabletScreen = context.resources.configuration.smallestScreenWidthDp >= 600
     private val _state = MutableStateFlow(load())
     val state: StateFlow<Settings> = _state.asStateFlow()
 
     fun update(transform: (Settings) -> Settings) {
         val new = transform(_state.value)
         if (new == _state.value) return
-        _state.value = new
+        // Подписчик на Main.immediate может сразу вызвать update снова (окончание
+        // онбординга). Сначала записываем текущую версию, чтобы не затереть вложенную.
         save(new)
+        _state.value = new
     }
 
     /** Все настройки в JSON с типами значений — для резервной копии. */
@@ -44,6 +47,22 @@ class SettingsStore(context: Context) {
     /** Восстанавливает настройки из [exportJson]; незнакомые и битые значения пропускаются. */
     fun importJson(o: org.json.JSONObject): Boolean = runCatching {
         val e = prefs.edit()
+        // Missing surface overrides in a legacy backup mean "use its global size".
+        if (o.optJSONObject("iconScale")?.has("f") == true) {
+            for (key in listOf("homeIconScale", "dockIconScale", "drawerIconScale")) {
+                if (!o.has(key)) e.remove(key)
+            }
+        }
+        if (o.optJSONObject("doubleTap")?.has("s") == true && !o.has("doubleTapAppKey")) {
+            e.remove("doubleTapAppKey")
+        }
+        if (o.has("style") || o.has("dockHeight")) {
+            if (!o.has("glassReferenceLayout")) e.putBoolean("glassReferenceLayout", false)
+            if (!o.has("glassDockHeight")) e.remove("glassDockHeight")
+        }
+        if (o.has("dockRadius") && !o.has("glassDockAuto")) e.putBoolean("glassDockAuto", false)
+        if (o.has("liteOnPowerSave") && !o.has("powerSaveTrigger")) e.remove("powerSaveTrigger")
+        if (o.has("language") && !o.has("remoteUiLanguageTag")) e.remove("remoteUiLanguageTag")
         for (k in o.keys()) {
             val t = o.optJSONObject(k) ?: continue
             when {
@@ -63,12 +82,21 @@ class SettingsStore(context: Context) {
         prefs.getString(key, null)?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default
 
     private fun load(): Settings {
-        val d = Settings()
+        // Old profiles may have used implicit defaults. Never reinterpret them on upgrade.
+        val existing = prefs.all.isNotEmpty()
+        val d = when {
+            existing -> Settings(glassIconShape = IconShape.CONTINUOUS, glassDockAuto = false)
+            tabletScreen -> Settings(columns = 6, rows = 5, dockCount = 7)
+            else -> Settings(columns = 4, dockCount = 4)
+        }
         // Семантика themedIconFgColors изменилась: раньше это был тон рисунка, теперь — цвет фона.
         // Сохранённый старый выбор один раз сбрасываем на «Авто», чтобы значки не стали невидимыми.
         val fgMigrated = prefs.getBoolean("themedIconFgMigrated", false)
+        val resolvedStyle = enumOf("style", defaultStyle)
+        val fontCustomized = prefs.getBoolean("fontCustomized", existing)
+        val defaultFont = if (existing) d.font else defaultFontFor(resolvedStyle)
         return Settings(
-            style = enumOf("style", defaultStyle),
+            style = resolvedStyle,
             glassFluidity = prefs.getFloat(
                 "glassFluidityV2",
                 prefs.getFloat("glassFluidity", 1f).takeUnless { it == 1f } ?: d.glassFluidity,
@@ -77,7 +105,10 @@ class SettingsStore(context: Context) {
             // Раньше был переключатель «стеклянные значки»: включённый становится прозрачным стилем
             glassIconStyle = enumOf("glassIconStyle", if (prefs.getBoolean("glassIcons", false)) GlassIconStyle.CLEAR else d.glassIconStyle),
             glassIconHighlight = enumOf("glassIconHighlight", d.glassIconHighlight),
-            glassHighlightStrength = prefs.getFloat("glassHighlightStrength", d.glassHighlightStrength),
+            glassHighlightStrength = prefs.getFloat("glassHighlightStrength", if (existing) d.glassHighlightStrength else 1f),
+            glassReferenceLayout = prefs.getBoolean("glassReferenceLayout", !existing),
+            glassDockHeight = if (prefs.contains("glassDockHeight")) prefs.getInt("glassDockHeight", 103) else null,
+            glassDockAuto = prefs.getBoolean("glassDockAuto", d.glassDockAuto),
             glassIconShape = enumOf("glassIconShape", d.glassIconShape),
             liteIconShape = enumOf("liteIconShape", d.liteIconShape),
             customWallpaper = prefs.getBoolean("customWallpaper", d.customWallpaper),
@@ -93,7 +124,8 @@ class SettingsStore(context: Context) {
             paletteStyle = prefs.getInt("paletteStyle", d.paletteStyle),
             cornerScale = prefs.getFloat("cornerScale", d.cornerScale),
             motion = enumOf("motion", d.motion),
-            font = enumOf("font", d.font),
+            font = enumOf("font", defaultFont),
+            fontCustomized = fontCustomized,
             fontScale = prefs.getFloat("fontScale", d.fontScale),
             fontWeightShift = prefs.getInt("fontWeightShift", d.fontWeightShift),
             clockFontSame = prefs.getBoolean("clockFontSame", d.clockFontSame),
@@ -109,11 +141,16 @@ class SettingsStore(context: Context) {
             showBattery = prefs.getBoolean("showBattery", d.showBattery),
             iconShape = enumOf("iconShape", d.iconShape),
             iconScale = prefs.getFloat("iconScale", d.iconScale),
+            homeIconScale = prefs.getFloat("homeIconScale", Float.NaN).takeIf { it.isFinite() },
+            dockIconScale = prefs.getFloat("dockIconScale", Float.NaN).takeIf { it.isFinite() },
+            drawerIconScale = prefs.getFloat("drawerIconScale", Float.NaN).takeIf { it.isFinite() },
             // «Тематические значки» и «Окрашивать все значки» — теперь одна настройка
             themedIcons = prefs.getBoolean("themedIcons", d.themedIcons) || prefs.getBoolean("duotoneIcons", false),
             themedIconColors = prefs.getInt("themedIconColors", d.themedIconColors),
             themedIconFgColors = if (fgMigrated) prefs.getInt("themedIconFgColors", d.themedIconFgColors) else d.themedIconFgColors,
             iconTheme = prefs.getString("iconTheme", d.iconTheme) ?: "",
+            glassIconTheme = prefs.getString("glassIconTheme", null)
+                ?: prefs.getString("iconTheme", null)?.takeIf { it.isNotEmpty() } ?: GLASS_ICON_PACK,
             iconThemeMask = prefs.getBoolean("iconThemeMask", d.iconThemeMask),
             launchAnimation = prefs.getBoolean("launchAnimation", d.launchAnimation),
             launchAnimStyle = enumOf("launchAnimStyle", d.launchAnimStyle),
@@ -134,8 +171,19 @@ class SettingsStore(context: Context) {
             homeMenuStyle = enumOf("homeMenuStyle", d.homeMenuStyle),
             showWorkTabs = prefs.getBoolean("showWorkTabs", d.showWorkTabs),
             liteOnPowerSave = prefs.getBoolean("liteOnPowerSave", d.liteOnPowerSave),
+            powerSaveTrigger = if (prefs.contains("powerSaveTrigger")) {
+                enumOf("powerSaveTrigger", d.powerSaveTrigger)
+            } else {
+                if (prefs.getBoolean("liteOnPowerSave", d.liteOnPowerSave)) PowerSaveTrigger.SYSTEM else PowerSaveTrigger.OFF
+            },
+            powerSaveMotion = enumOf("powerSaveMotion", d.powerSaveMotion),
+            powerSaveSimplifyGraphics = prefs.getBoolean("powerSaveSimplifyGraphics", d.powerSaveSimplifyGraphics),
+            powerSaveCapRefresh = prefs.getBoolean("powerSaveCapRefresh", d.powerSaveCapRefresh),
+            powerSavePauseBackground = prefs.getBoolean("powerSavePauseBackground", d.powerSavePauseBackground),
+            powerSaveAmoled = prefs.getBoolean("powerSaveAmoled", d.powerSaveAmoled),
             blurStrength = prefs.getFloat("blurStrength", d.blurStrength),
             language = enumOf("language", d.language),
+            remoteUiLanguageTag = runCatching { prefs.getString("remoteUiLanguageTag", null) }.getOrNull()?.let(LauncherUiPacks::canonical),
             showHomeLabels = prefs.getBoolean("showHomeLabels", d.showHomeLabels),
             labelScale = prefs.getFloat("labelScale", d.labelScale),
             showBadges = prefs.getBoolean("showBadges", d.showBadges),
@@ -182,19 +230,22 @@ class SettingsStore(context: Context) {
                 weekInfo = prefs.getBoolean("lockWeekInfo", false),
                 unlockStyle = enumOf("lockUnlockStyle", d.lockScreen.unlockStyle),
                 unlockShape = prefs.getBoolean("lockUnlockShape", d.lockScreen.unlockShape),
+                autoAuthOnWake = prefs.getBoolean("lockAutoAuthOnWake", d.lockScreen.autoAuthOnWake),
                 fingerprintSize = prefs.getFloat("lockFpSize", d.lockScreen.fingerprintSize).coerceIn(0.6f, 1.6f),
                 fingerprintOffsetY = prefs.getFloat("lockFpOffsetY", d.lockScreen.fingerprintOffsetY).coerceIn(-36f, 240f),
-                notificationsPosition = prefs.getFloat("lockNotifPos", d.lockScreen.notificationsPosition).coerceIn(0f, 1f),
+                notificationsPosition = prefs.getFloat("lockNotifPos", if (existing) 0f else d.lockScreen.notificationsPosition).coerceIn(0f, 1f),
                 useAccent = prefs.getBoolean("lockAccent", false),
                 clockColor = prefs.getInt("lockClockColor", 0),
                 clockOpacity = prefs.getFloat("lockClockOpacity", d.lockScreen.clockOpacity).coerceIn(0f, 1f),
                 clockBlur = prefs.getFloat("lockClockBlur", d.lockScreen.clockBlur).coerceIn(0f, 1f),
                 leftShortcut = enumOf("lockLeftShortcut", d.lockScreen.leftShortcut),
                 rightShortcut = enumOf("lockRightShortcut", d.lockScreen.rightShortcut),
+                appWidgets = decodeLockAppWidgets(prefs.getString("lockAppWidgets", null)),
             ),
             swipeUp = enumOf("swipeUp", d.swipeUp),
             swipeDown = enumOf("swipeDown", d.swipeDown),
             doubleTap = enumOf("doubleTap", d.doubleTap),
+            doubleTapAppKey = prefs.getString("doubleTapAppKey", null),
             haptics = prefs.getBoolean("haptics", d.haptics),
             hapticLevel = enumOf("hapticLevel", d.hapticLevel),
             hapticTouch = prefs.getBoolean("hapticTouch", d.hapticTouch),
@@ -219,6 +270,7 @@ class SettingsStore(context: Context) {
             aiApiBaseUrl = prefs.getString("aiApiBaseUrl", d.aiApiBaseUrl) ?: "",
             aiApiKey = prefs.getString("aiApiKey", d.aiApiKey) ?: "",
             aiApiModel = prefs.getString("aiApiModel", d.aiApiModel) ?: "",
+            aiProModel = prefs.getString("aiProModel", d.aiProModel) ?: "auto",
         )
     }
 
@@ -230,6 +282,11 @@ class SettingsStore(context: Context) {
             .putString("glassIconStyle", s.glassIconStyle.name)
             .putString("glassIconHighlight", s.glassIconHighlight.name)
             .putFloat("glassHighlightStrength", s.glassHighlightStrength)
+            .putBoolean("glassReferenceLayout", s.glassReferenceLayout)
+            .apply {
+                if (s.glassDockHeight == null) remove("glassDockHeight") else putInt("glassDockHeight", s.glassDockHeight)
+            }
+            .putBoolean("glassDockAuto", s.glassDockAuto)
             .putString("glassIconShape", s.glassIconShape.name)
             .putString("liteIconShape", s.liteIconShape.name)
             .putBoolean("customWallpaper", s.customWallpaper)
@@ -247,6 +304,7 @@ class SettingsStore(context: Context) {
             .putFloat("cornerScale", s.cornerScale)
             .putString("motion", s.motion.name)
             .putString("font", s.font.name)
+            .putBoolean("fontCustomized", s.fontCustomized)
             .putFloat("fontScale", s.fontScale)
             .putInt("fontWeightShift", s.fontWeightShift)
             .putBoolean("clockFontSame", s.clockFontSame)
@@ -262,11 +320,17 @@ class SettingsStore(context: Context) {
             .putBoolean("showBattery", s.showBattery)
             .putString("iconShape", s.iconShape.name)
             .putFloat("iconScale", s.iconScale)
+            .apply {
+                for ((key, value) in listOf("homeIconScale" to s.homeIconScale, "dockIconScale" to s.dockIconScale, "drawerIconScale" to s.drawerIconScale)) {
+                    if (value == null) remove(key) else putFloat(key, value)
+                }
+            }
             .putBoolean("themedIcons", s.themedIcons)
             .putInt("themedIconColors", s.themedIconColors)
             .putInt("themedIconFgColors", s.themedIconFgColors)
             .putBoolean("themedIconFgMigrated", true)
             .putString("iconTheme", s.iconTheme)
+            .putString("glassIconTheme", s.glassIconTheme)
             .putBoolean("iconThemeMask", s.iconThemeMask)
             .putBoolean("launchAnimation", s.launchAnimation)
             .putString("launchAnimStyle", s.launchAnimStyle.name)
@@ -282,9 +346,16 @@ class SettingsStore(context: Context) {
             .putFloat("unlockRippleIntensity", s.unlockRippleIntensity)
             .putString("homeMenuStyle", s.homeMenuStyle.name)
             .putBoolean("showWorkTabs", s.showWorkTabs)
-            .putBoolean("liteOnPowerSave", s.liteOnPowerSave)
+            .putBoolean("liteOnPowerSave", s.powerSaveTrigger != PowerSaveTrigger.OFF)
+            .putString("powerSaveTrigger", s.powerSaveTrigger.name)
+            .putString("powerSaveMotion", s.powerSaveMotion.name)
+            .putBoolean("powerSaveSimplifyGraphics", s.powerSaveSimplifyGraphics)
+            .putBoolean("powerSaveCapRefresh", s.powerSaveCapRefresh)
+            .putBoolean("powerSavePauseBackground", s.powerSavePauseBackground)
+            .putBoolean("powerSaveAmoled", s.powerSaveAmoled)
             .putFloat("blurStrength", s.blurStrength)
             .putString("language", s.language.name)
+            .putString("remoteUiLanguageTag", s.remoteUiLanguageTag)
             .putBoolean("duotoneIcons", false)
             .putBoolean("showHomeLabels", s.showHomeLabels)
             .putFloat("labelScale", s.labelScale)
@@ -331,6 +402,7 @@ class SettingsStore(context: Context) {
             .putBoolean("lockWeekInfo", s.lockScreen.weekInfo)
             .putString("lockUnlockStyle", s.lockScreen.unlockStyle.name)
             .putBoolean("lockUnlockShape", s.lockScreen.unlockShape)
+            .putBoolean("lockAutoAuthOnWake", s.lockScreen.autoAuthOnWake)
             .putFloat("lockFpSize", s.lockScreen.fingerprintSize)
             .putFloat("lockFpOffsetY", s.lockScreen.fingerprintOffsetY)
             .putFloat("lockNotifPos", s.lockScreen.notificationsPosition)
@@ -340,9 +412,11 @@ class SettingsStore(context: Context) {
             .putFloat("lockClockBlur", s.lockScreen.clockBlur)
             .putString("lockLeftShortcut", s.lockScreen.leftShortcut.name)
             .putString("lockRightShortcut", s.lockScreen.rightShortcut.name)
+            .putString("lockAppWidgets", encodeLockAppWidgets(s.lockScreen.appWidgets))
             .putString("swipeUp", s.swipeUp.name)
             .putString("swipeDown", s.swipeDown.name)
             .putString("doubleTap", s.doubleTap.name)
+            .putString("doubleTapAppKey", s.doubleTapAppKey)
             .putBoolean("haptics", s.haptics)
             .putString("hapticLevel", s.hapticLevel.name)
             .putBoolean("hapticTouch", s.hapticTouch)
@@ -366,6 +440,7 @@ class SettingsStore(context: Context) {
             .putString("aiApiBaseUrl", s.aiApiBaseUrl)
             .putString("aiApiKey", s.aiApiKey)
             .putString("aiApiModel", s.aiApiModel)
+            .putString("aiProModel", s.aiProModel)
             .apply()
     }
 }

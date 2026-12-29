@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="double_tap_open_app">Ouvrir une application</string>
+    <string name="double_tap_choose_app">Choisir une application</string>
+    <string name="double_tap_app_hint">Choisissez une application à ouvrir en touchant deux fois une zone vide de l’écran d’accueil. Aucun service d’accessibilité requis.</string>
+    <string name="double_tap_app_not_selected">Aucune application sélectionnée</string>
+    <string name="double_tap_no_apps">Aucune application correspondante</string>
+    <string name="double_tap_app_unavailable">L’application du double appui est indisponible. Choisissez-en une autre dans Gestes.</string>
+</resources>

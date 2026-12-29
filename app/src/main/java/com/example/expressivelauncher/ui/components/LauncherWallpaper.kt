@@ -174,7 +174,13 @@ object CustomWallpaper {
         if (key == loadedKey && image != null) return
         val decoded = withContext(Dispatchers.IO) { decode(file(context), screen) } ?: return
         val (isLight, ready) = withContext(Dispatchers.Default) {
-            (luminance(decoded) > 0.50f) to (decoded.copy(Bitmap.Config.HARDWARE, false) ?: decoded).asImageBitmap()
+            val luma = luminance(decoded) > 0.50f
+            val hw = if (Build.VERSION.SDK_INT >= 26) decoded.copy(Bitmap.Config.HARDWARE, false) else null
+            val bmp = if (hw != null) {
+                decoded.recycle()
+                hw
+            } else decoded
+            luma to bmp.asImageBitmap()
         }
         if (requestedVersion != version) return
         light = isLight
@@ -192,10 +198,17 @@ object CustomWallpaper {
     private fun softened(b: Bitmap): Bitmap {
         val k = blur
         if (k <= 0.01f || b.width < 8 || b.height < 8) return b
-        val small = Bitmap.createScaledBitmap(b, max(4, b.width / 4), max(4, b.height / 4), true)
-            .let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true) }
+        val scaled = Bitmap.createScaledBitmap(b, max(4, b.width / 4), max(4, b.height / 4), true)
+        val small = if (scaled.isMutable) scaled else {
+            val mut = scaled.copy(Bitmap.Config.ARGB_8888, true)
+            if (scaled !== b) scaled.recycle()
+            mut
+        }
         BoxBlur.blur(small, (k * 14f).roundToInt().coerceAtLeast(1))
-        return Bitmap.createScaledBitmap(small, b.width, b.height, true)
+        val out = Bitmap.createScaledBitmap(small, b.width, b.height, true)
+        if (small !== b && small !== out) small.recycle()
+        if (b !== out) b.recycle()
+        return out
     }
 
     private fun decodeRaw(file: File, screen: IntSize): Bitmap? = runCatching {
@@ -220,9 +233,13 @@ object CustomWallpaper {
     private fun luminance(b: Bitmap): Float {
         val small = Bitmap.createScaledBitmap(b, 16, 16, true)
         var sum = 0f
-        for (y in 0 until 16) for (x in 0 until 16) {
-            val c = small.getPixel(x, y)
-            sum += (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f
+        try {
+            for (y in 0 until 16) for (x in 0 until 16) {
+                val c = small.getPixel(x, y)
+                sum += (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f
+            }
+        } finally {
+            if (small !== b) small.recycle()
         }
         return sum / 256f
     }
@@ -274,7 +291,7 @@ object LockWallpaper {
                 true
             }.getOrDefault(false)
         }
-        if (ok) changed()
+        if (ok) changed(context)
         return ok
     }
 
@@ -287,7 +304,7 @@ object LockWallpaper {
                 true
             }.getOrDefault(false)
         }
-        if (ok) changed()
+        if (ok) changed(context)
         return ok
     }
 
@@ -303,13 +320,13 @@ object LockWallpaper {
                 true
             }.getOrDefault(false)
         }
-        if (ok) changed()
+        if (ok) changed(context)
         return ok
     }
 
     fun clear(context: Context) {
         runCatching { file(context).delete() }
-        changed()
+        changed(context)
     }
 
     suspend fun applyToSystemLock(context: Context): Boolean = withContext(Dispatchers.IO) {
@@ -320,8 +337,15 @@ object LockWallpaper {
         }.isSuccess
     }
 
-    private fun changed() {
+    private fun changed(context: Context) {
+        LockVideoWallpaper.clear(context)
         version++
+        loadedKey = null
+        image = null
+    }
+
+    /** Освобождает растр обоев блокировки из памяти, когда экран блокировки не показан. */
+    fun releaseMemory() {
         loadedKey = null
         image = null
     }
@@ -335,11 +359,20 @@ object LockWallpaper {
         val (isLight, ready) = withContext(Dispatchers.Default) {
             val small = Bitmap.createScaledBitmap(decoded, 16, 16, true)
             var sum = 0f
-            for (y in 0 until 16) for (x in 0 until 16) {
-                val c = small.getPixel(x, y)
-                sum += (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f
+            try {
+                for (y in 0 until 16) for (x in 0 until 16) {
+                    val c = small.getPixel(x, y)
+                    sum += (0.2126f * ((c shr 16) and 0xFF) + 0.7152f * ((c shr 8) and 0xFF) + 0.0722f * (c and 0xFF)) / 255f
+                }
+            } finally {
+                if (small !== decoded) small.recycle()
             }
-            (sum / 256f > 0.62f) to (decoded.copy(Bitmap.Config.HARDWARE, false) ?: decoded).asImageBitmap()
+            val hw = if (Build.VERSION.SDK_INT >= 26) decoded.copy(Bitmap.Config.HARDWARE, false) else null
+            val bmp = if (hw != null) {
+                decoded.recycle()
+                hw
+            } else decoded
+            (sum / 256f > 0.62f) to bmp.asImageBitmap()
         }
         if (requestedVersion != version) return
         light = isLight
@@ -355,13 +388,27 @@ object LockWallpaper {
  */
 @Composable
 fun LauncherWallpaper(blurred: Boolean, modifier: Modifier = Modifier) {
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val context = LocalContext.current
     val screen = LocalWindowInfo.current.containerSize
     LaunchedEffect(CustomWallpaper.version, screen) { CustomWallpaper.load(context, screen) }
-    // Размытая копия для фона под меню и настройками нужна во всех темах, даже где нет стеклянных панелей
+    // Размытую копию собираем лениво — только когда фон реально размыт (меню приложений/библиотека),
+    // не расходуя ОЗУ и GPU на неподвижном рабочем столе.
     val strength = com.example.expressivelauncher.ui.LocalSettings.current.blurStrength
-    LaunchedEffect(CustomWallpaper.version, screen, strength, WallpaperGlass.key) { WallpaperBlur.ensure(context, screen, strength) }
+    if (!fx.lite && blurred) {
+        LaunchedEffect(CustomWallpaper.version, screen, strength, WallpaperGlass.key) {
+            WallpaperBlur.ensure(context, screen, strength, needClear = false)
+        }
+    }
     val image = CustomWallpaper.image ?: return
+    if (fx.lite) {
+        Canvas(modifier) {
+            val (dw, dh) = CustomWallpaper.fit(image.width.toFloat(), image.height.toFloat(), size.width, size.height)
+            val x = -0.5f * (dw - size.width).coerceAtLeast(0f)
+            drawImage(image, dstOffset = IntOffset(x.roundToInt(), 0), dstSize = IntSize(dw.roundToInt(), dh.roundToInt()), filterQuality = FilterQuality.Low)
+        }
+        return
+    }
     val blurAmount by animateFloatAsState(if (blurred) 1f else 0f, label = "wallpaperBlur")
     Canvas(modifier) {
         val (dw, dh) = CustomWallpaper.fit(image.width.toFloat(), image.height.toFloat(), size.width, size.height)

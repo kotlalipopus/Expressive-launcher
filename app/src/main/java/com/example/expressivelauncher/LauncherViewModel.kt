@@ -1,5 +1,11 @@
 package com.example.expressivelauncher
 
+import com.example.expressivelauncher.data.uiString
+
+import com.example.expressivelauncher.data.GLASS_ICON_PACK
+import com.example.expressivelauncher.data.GlassArtwork
+import com.example.expressivelauncher.data.AiButtonPlacement
+import com.example.expressivelauncher.data.LauncherStyle
 import android.app.Application
 import android.content.Intent
 import android.provider.MediaStore
@@ -54,29 +60,47 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     init {
         viewModelScope.launch {
             settings.map { Triple(it.columns, it.rows, it.dockCount) }.distinctUntilChanged().drop(1).collect { (c, r, d) ->
+                if (!layout.seeded && !layout.hasSavedLayout && settings.value.glassReferenceLayout) return@collect
                 layout.update { GridLogic.compactPages(GridLogic.refit(it, c, r, d)) }
                 syncClock()
             }
         }
         viewModelScope.launch {
             repo.loaded.first { it }
-            val existing = layout.seeded || layout.hasSavedLayout
+            // Только первый запуск: ждём выбора темы и сетки, не перестраиваем готовый стол.
+            if (!layout.seeded && !layout.hasSavedLayout && settings.value.glassReferenceLayout) {
+                settings.first { it.onboardingVersion > 0 }
+            }
+            val existing = layout.seeded || layout.hasSavedLayout || items.value.isNotEmpty()
             if (!layout.seeded) {
-                if (!existing) seedDefaults()
+                if (!existing) {
+                    val initial = settings.value
+                    val glass = initial.glassReferenceLayout && initial.style == LauncherStyle.LIQUID_GLASS
+                    if (glass) updateSettings {
+                        it.copy(clockStyle = ClockStyle.OFF, aiButtonPlacement = AiButtonPlacement.HIDDEN)
+                    }
+                    seedDefaults(glass)
+                }
                 layout.seeded = true
             }
             if (!existing) syncClock()
             settings.map { it.clockStyle }.distinctUntilChanged().drop(1).collect { syncClock() }
         }
         viewModelScope.launch {
-            settings.map { it.iconTheme }.distinctUntilChanged().collect(repo::setIconTheme)
+            settings.map { it.renderedIconTheme }.distinctUntilChanged().collect(repo::setIconTheme)
         }
         // Выбранный набор значков могли удалить: возвращаемся к системным, иначе в списке не будет отмечено ничего
         viewModelScope.launch {
             repo.loaded.first { it }
             iconThemes.collect { list ->
-                val id = settings.value.iconTheme
-                if (id.isNotEmpty() && list.none { it.id == id }) updateSettings { it.copy(iconTheme = "") }
+                fun missing(id: String) = id.isNotEmpty() && id != GLASS_ICON_PACK && list.none { it.id == id }
+                val current = settings.value
+                if (missing(current.iconTheme) || missing(current.glassIconTheme)) updateSettings { s ->
+                    s.copy(
+                        iconTheme = s.iconTheme.takeUnless(::missing).orEmpty(),
+                        glassIconTheme = s.glassIconTheme.takeUnless(::missing).orEmpty(),
+                    )
+                }
             }
         }
         // Приложения могли удалить, пока лаунчер не работал: при каждом обновлении списка сверяем с ним раскладку
@@ -132,6 +156,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         val spanY: Int,
         val page: Int,
         val pinRequest: android.content.pm.LauncherApps.PinItemRequest? = null,
+        val floating: Boolean = false,
     )
 
     private fun clockHeight(style: ClockStyle) = if (style == ClockStyle.COMPACT) 1 else 2
@@ -162,7 +187,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         reconcileWidgets()
     }
 
-    private fun providerKey(info: android.appwidget.AppWidgetProviderInfo) =
+    internal fun providerKey(info: android.appwidget.AppWidgetProviderInfo) =
         "${info.provider.flattenToString()}#${repo.serialOf(info.profile)}"
 
     /** Пакет поставщика, которого уже нет в системе. Неизвестный или недоступный ответ — не повод удалять виджет. */
@@ -246,6 +271,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     /** Переносит или объединяет в папку. [merge] — палец в центре занятой ячейки. */
     fun drop(id: String, page: Int, x: Int, y: Int, merge: Boolean) {
         val s = settings.value
+        if (s.lockLayout) return
         layout.update { list ->
             val item = list.firstOrNull { it.id == id } ?: return@update list
             val dock = page == HomeItem.DOCK
@@ -288,6 +314,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeItem(id: String) {
+        if (settings.value.lockLayout) return
         val item = items.value.firstOrNull { it.id == id }
         if (item?.type == ItemType.WIDGET) widgets.delete(item.widgetId)
         if (item?.type == ItemType.CLOCK) { updateSettings { it.copy(clockStyle = ClockStyle.OFF) }; return }
@@ -301,6 +328,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     fun dropMany(ids: List<String>, page: Int, x: Int, y: Int) {
         if (ids.isEmpty()) return
         val s = settings.value
+        if (s.lockLayout) return
         layout.update { list ->
             val group = ids.mapNotNull { id -> list.firstOrNull { it.id == id } }
             if (group.isEmpty()) return@update list
@@ -314,7 +342,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
                 for (g in group) {
                     val spot = GridLogic.nearestFree(working, HomeItem.DOCK, x, 0, 1, 1, cols, 1, null)
                     if (spot != null) {
-                        working = working + g.copy(page = HomeItem.DOCK, x = spot.first, y = 0)
+                        working = working + g.atDockSlot(spot.first)
                     } else {
                         val (p, nx, ny) = GridLogic.findFree(working, s.columns, s.rows, g.w, g.h, startPage = 0)
                         working = working + g.copy(page = p, x = nx, y = ny)
@@ -345,7 +373,7 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun removeItems(ids: Set<String>) {
-        if (ids.isEmpty()) return
+        if (ids.isEmpty() || settings.value.lockLayout) return
         val list = items.value
         list.filter { it.id in ids && it.type == ItemType.WIDGET }.forEach { widgets.delete(it.widgetId) }
         if (list.any { it.id in ids && it.type == ItemType.CLOCK }) updateSettings { it.copy(clockStyle = ClockStyle.OFF) }
@@ -361,6 +389,8 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
      * соседи расступаются, а если на странице не помещается — папка переезжает на свободное место.
      */
     fun setFolderSize(id: String, large: Boolean) {
+        val s = settings.value
+        if (s.lockLayout) return
         layout.update { list ->
             val f = list.firstOrNull { it.id == id && it.type == ItemType.FOLDER } ?: return@update list
             val w = if (large) 2 else 1
@@ -368,7 +398,6 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
             if (f.w == w && f.h == h) return@update list
             // В доке помещается только обычная папка
             if (large && f.inDock) return@update list
-            val s = settings.value
             val cols = if (f.inDock) s.dockCount else s.columns
             val rows = if (f.inDock) 1 else s.rows
             val tx = f.x.coerceIn(0, (cols - w).coerceAtLeast(0))
@@ -449,15 +478,16 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
     /** Переносит значок в док. Док заполнен — ничего не меняет и сообщает об этом (раньше кнопка молча не работала). */
     fun moveToDock(id: String) {
         val s = settings.value
+        if (s.lockLayout) return
         var full = false
         layout.update { list ->
             val target = list.firstOrNull { it.id == id } ?: return@update list
             if (target.type != ItemType.APP && target.type != ItemType.FOLDER) return@update list
             val free = GridLogic.nearestFree(list, HomeItem.DOCK, 0, 0, 1, 1, s.dockCount, 1, id)
             if (free == null) { full = true; return@update list }
-            GridLogic.compactPages(list.map { if (it.id == id) it.copy(page = HomeItem.DOCK, x = free.first, y = 0, w = 1, h = 1) else it })
+            GridLogic.compactPages(list.map { if (it.id == id) it.atDockSlot(free.first) else it })
         }
-        if (full) com.example.expressivelauncher.ui.components.LauncherToast.show(getApplication<Application>().getString(R.string.dock_full))
+        if (full) com.example.expressivelauncher.ui.components.LauncherToast.show(getApplication<Application>().uiString(R.string.dock_full))
     }
 
     private val pendingPinnedWidget = kotlinx.coroutines.flow.MutableStateFlow<Int?>(null)
@@ -620,34 +650,80 @@ class LauncherViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) { repo.themes.delete(id) }
     }
 
-    private fun seedDefaults() {
+    private fun seedDefaults(glass: Boolean = false) {
         val s = settings.value
         fun main(cat: String) = Intent(Intent.ACTION_MAIN).addCategory(cat)
-        val dock = listOfNotNull(
+        val defaults = listOfNotNull(
             repo.findDefault(Intent(Intent.ACTION_DIAL)),
             repo.findDefault(main(Intent.CATEGORY_APP_MESSAGING)),
             repo.findDefault(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://example.com"))),
             repo.findDefault(Intent(MediaStore.INTENT_ACTION_STILL_IMAGE_CAMERA)),
             repo.findDefault(main(Intent.CATEGORY_APP_MUSIC)),
-        ).distinctBy { it.key }.take(s.dockCount)
-        val home = listOfNotNull(
+        ).distinctBy { it.key }
+        val shortcuts = listOfNotNull(
             repo.findDefault(main(Intent.CATEGORY_APP_GALLERY)),
             repo.findDefault(main(Intent.CATEGORY_APP_CALENDAR)),
             repo.findDefault(main(Intent.CATEGORY_APP_MAPS)),
             repo.findDefault(main(Intent.CATEGORY_APP_EMAIL)),
             repo.findDefault(main(Intent.CATEGORY_APP_CALCULATOR)),
             repo.findDefault(Intent(SysSettings.ACTION_SETTINGS)),
-        ).distinctBy { it.key }.filter { h -> dock.none { it.key == h.key } }
+        ).distinctBy { it.key }
+        // Only seed new wide layouts. Use launchable personal apps and preserve the
+        // user's default handlers even if the device has several apps for a role.
+        val wide = s.dockCount > 6
+        val dock: List<AppInfo>
+        val home: List<AppInfo>
+        if (glass) {
+            val available = repo.apps.value.filterNot { it.isWork || it.key in s.hiddenApps }
+                .associateBy { GlassArtwork.forPackage(it.packageName) }
+            val roles = if (wide) listOf(GlassArtwork.VIDEO, GlassArtwork.FILES, GlassArtwork.CLOCK,
+                GlassArtwork.MAPS, GlassArtwork.CONTACTS, GlassArtwork.CAMERA, GlassArtwork.STORE,
+                GlassArtwork.PHOTOS, GlassArtwork.NOTES, GlassArtwork.SETTINGS, GlassArtwork.MAIL)
+            else listOf(GlassArtwork.VIDEO, GlassArtwork.CALENDAR, GlassArtwork.PHOTOS, GlassArtwork.CAMERA,
+                GlassArtwork.MAIL, GlassArtwork.NOTES, GlassArtwork.CONTACTS, GlassArtwork.CLOCK,
+                GlassArtwork.WEATHER, GlassArtwork.RECORDER, GlassArtwork.CALCULATOR, GlassArtwork.STORE,
+                GlassArtwork.MAPS, GlassArtwork.FILES, GlassArtwork.SETTINGS)
+            val preferred = if (wide) listOf(GlassArtwork.MESSAGES, GlassArtwork.BROWSER, GlassArtwork.MUSIC,
+                GlassArtwork.MAIL, GlassArtwork.PHOTOS, GlassArtwork.CALENDAR, GlassArtwork.NOTES)
+            else listOf(GlassArtwork.PHONE, GlassArtwork.BROWSER, GlassArtwork.MESSAGES, GlassArtwork.MUSIC)
+            val candidates = (defaults + shortcuts).associateBy { GlassArtwork.forPackage(it.packageName) }
+            dock = (preferred.mapNotNull { candidates[it] ?: available[it] } + defaults + shortcuts)
+                .distinctBy { it.packageName }.take(s.dockCount)
+            val pinned = dock.map { it.packageName }.toSet()
+            home = (roles.mapNotNull { available[it] } + shortcuts + defaults)
+                .filterNot { it.packageName in pinned }.distinctBy { it.packageName }.take(s.columns * s.rows)
+        } else if (wide) {
+            val available = repo.apps.value.filterNot { it.isWork }
+            fun app(role: GlassArtwork) = available.firstOrNull { GlassArtwork.forPackage(it.packageName) == role }
+            val candidates = (defaults + shortcuts).filterNot { GlassArtwork.forPackage(it.packageName) in setOf(
+                GlassArtwork.CAMERA, GlassArtwork.MAPS, GlassArtwork.CALCULATOR, GlassArtwork.SETTINGS,
+            ) }
+            val byRole = listOfNotNull(
+                app(GlassArtwork.VIDEO), app(GlassArtwork.FILES), app(GlassArtwork.CONTACTS),
+                app(GlassArtwork.MAPS), app(GlassArtwork.CAMERA), app(GlassArtwork.STORE),
+                app(GlassArtwork.NOTES), app(GlassArtwork.CALCULATOR), app(GlassArtwork.WEATHER),
+            )
+            dock = (candidates + byRole).distinctBy { it.packageName }.take(s.dockCount)
+            val pinned = dock.map { it.packageName }.toSet()
+            home = (byRole + defaults + shortcuts).filterNot { it.packageName in pinned }
+                .distinctBy { it.packageName }.take(s.columns * minOf(2, (s.rows - 2).coerceAtLeast(1)))
+        } else {
+            dock = defaults.take(s.dockCount)
+            home = shortcuts.filter { h -> dock.none { it.key == h.key } }
+        }
         layout.update {
             var list = it
             dock.forEachIndexed { i, a ->
                 list = list + HomeItem(newId(), ItemType.APP, HomeItem.DOCK, i, 0, appKey = a.key)
             }
-            // Верхние ряды заняты часами, поэтому иконки кладём ближе к низу сетки
+            // В 42M заполняем от верхней строки, в остальных темах оставляем место часам.
             home.forEachIndexed { i, a ->
-                list = list + HomeItem(newId(), ItemType.APP, 0, i % s.columns, s.rows - 1 - i / s.columns, appKey = a.key)
+                list = list + HomeItem(newId(), ItemType.APP, 0, i % s.columns, if (glass) i / s.columns else s.rows - 1 - i / s.columns, appKey = a.key)
             }
             list
         }
     }
 }
+
+internal fun HomeItem.atDockSlot(slot: Int): HomeItem =
+    copy(page = HomeItem.DOCK, x = slot, y = 0, w = 1, h = 1)

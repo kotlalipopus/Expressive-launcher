@@ -1,9 +1,12 @@
 @file:OptIn(
+
     androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class,
     androidx.compose.foundation.layout.ExperimentalLayoutApi::class,
 )
 
 package com.example.expressivelauncher.ui.assistant
+
+import com.example.expressivelauncher.data.uiString
 
 import android.Manifest
 import android.content.ClipData
@@ -36,6 +39,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +54,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -79,6 +84,8 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.VolumeOff
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
@@ -86,22 +93,34 @@ import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.OpenInFull
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
+import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -124,11 +143,16 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -156,6 +180,7 @@ import com.example.expressivelauncher.ui.components.LauncherToast
 import com.example.expressivelauncher.ui.components.LiquidSurface
 import com.example.expressivelauncher.ui.components.LocalBackdrop
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -195,6 +220,7 @@ internal fun AssistantDockBadge(
 ) {
     val haptics = LocalHaptics.current
     val settings = LocalSettings.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val spec = LocalThemeSpec.current
     val cs = MaterialTheme.colorScheme
     val ac = accentColors()
@@ -215,17 +241,39 @@ internal fun AssistantDockBadge(
         AiBadgeStyle.INDICATOR -> if (spec.glass) 28.dp else 30.dp
     }
     val neutralExpr = remember { MascotExpression() }
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var badgeBounds by remember { mutableStateOf(Rect.Zero) }
+    LaunchedEffect(settings.aiWorkerUrl, fx.pauseBackground) {
+        com.example.expressivelauncher.ai.ExpressiveSupportClient.hydrateFromCache(ctx)
+        if (!fx.pauseBackground) {
+            com.example.expressivelauncher.ai.ExpressiveSupportClient.refreshStatus(ctx, settings.aiWorkerUrl)
+        }
+    }
     val tapMod = if (!controller.open) {
         Modifier.bouncyClickable(
             onClick = {
                 haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                 onClick()
             },
+            onLongClick = {
+                haptics.play(HapticKind.HEAVY, HapticGroup.TOUCH)
+                com.example.expressivelauncher.ai.ExpressiveSupportClient.hydrateFromCache(ctx)
+                controller.longPressMenuAnchor = badgeBounds
+                controller.longPressMenuOpen = true
+                scope.launch {
+                    com.example.expressivelauncher.ai.ExpressiveSupportClient.refreshStatus(ctx, settings.aiWorkerUrl)
+                }
+            },
         )
     } else Modifier
     val baseMod = modifier
         .size(outerSize)
-        .onGloballyPositioned { onPositioned(it.boundsInRoot()) }
+        .onGloballyPositioned {
+            val rect = it.boundsInRoot()
+            badgeBounds = rect
+            onPositioned(rect)
+        }
         .graphicsLayer {
             val a = hiddenAlpha.value
             alpha = a
@@ -275,7 +323,7 @@ internal fun AssistantDockBadge(
     Box(
         modifier = baseMod
             .then(
-                if (badgeStyle == AiBadgeStyle.FLOATING && spec.shadows) {
+                if (badgeStyle == AiBadgeStyle.FLOATING && spec.shadows && !fx.lite) {
                     Modifier.shadow(8.dp, CircleShape, clip = false)
                 } else Modifier,
             )
@@ -317,6 +365,7 @@ internal fun AssistantOverlay(
     val context = LocalContext.current
     val density = LocalDensity.current
     val settings = LocalSettings.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val spec = LocalThemeSpec.current
     val haptics = LocalHaptics.current
     val cs = MaterialTheme.colorScheme
@@ -331,18 +380,30 @@ internal fun AssistantOverlay(
     // Плавная пружинная анимация раскрытия/сворачивания полноценного чата (0 рекомпозиций на кадр)
     val expandProgress = remember { Animatable(0f) }
     var chatInTree by remember { mutableStateOf(false) }
+    val compactVisible by remember {
+        derivedStateOf { openProgress.value > 0.12f && expandProgress.value < 0.5f }
+    }
+    val compactInteractive = controller.open && !controller.chatExpanded && compactVisible
 
     LaunchedEffect(controller.open) {
         if (controller.open) {
             visibleInTree = true
             openProgress.animateTo(
                 1f,
-                spring(dampingRatio = 0.92f, stiffness = 390f),
+                when {
+                    fx.minimalAnim -> tween(90)
+                    fx.lightAnim -> tween(180, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate)
+                    else -> spring(dampingRatio = 0.92f, stiffness = 390f)
+                },
             )
         } else if (visibleInTree) {
             openProgress.animateTo(
                 0f,
-                spring(dampingRatio = 0.96f, stiffness = 540f),
+                when {
+                    fx.minimalAnim -> tween(70)
+                    fx.lightAnim -> tween(140, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedAccelerate)
+                    else -> spring(dampingRatio = 0.96f, stiffness = 540f)
+                },
             )
             visibleInTree = false
             chatInTree = false
@@ -356,12 +417,20 @@ internal fun AssistantOverlay(
             chatInTree = true
             expandProgress.animateTo(
                 1f,
-                spring(dampingRatio = 0.84f, stiffness = 360f),
+                when {
+                    fx.minimalAnim -> tween(95)
+                    fx.lightAnim -> tween(190, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate)
+                    else -> spring(dampingRatio = 0.84f, stiffness = 360f)
+                },
             )
         } else if (chatInTree) {
             expandProgress.animateTo(
                 0f,
-                spring(dampingRatio = 0.92f, stiffness = 460f),
+                when {
+                    fx.minimalAnim -> tween(75)
+                    fx.lightAnim -> tween(150, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedAccelerate)
+                    else -> spring(dampingRatio = 0.92f, stiffness = 460f)
+                },
             )
             chatInTree = false
         }
@@ -378,16 +447,18 @@ internal fun AssistantOverlay(
     }
 
     val micPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (!controller.open) return@rememberLauncherForActivityResult
         if (granted) {
             controller.startVoiceListening()
         } else {
             com.example.expressivelauncher.ui.components.LauncherToast.show(
-                context.getString(R.string.ai_mic_denied),
+                context.uiString(R.string.ai_mic_denied),
             )
         }
     }
 
     fun requestOrToggleVoice() {
+        if (!controller.open) return
         val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (hasPerm) {
             controller.toggleVoice()
@@ -420,27 +491,24 @@ internal fun AssistantOverlay(
 
     val imeBottomPx = WindowInsets.ime.getBottom(density)
     val navBottomPx = WindowInsets.navigationBars.getBottom(density)
-    val keyboardVisible = imeBottomPx > navBottomPx + 40
+    val keyboardVisible = imeBottomPx > navBottomPx + with(density) { 16.dp.roundToPx() }
 
     // Плавные размеры капсулы Ask AI (94dp в Expressive/Lite, компактнее в Liquid Glass и при клавиатуре)
     val restBarHeight = if (spec.glass) 78.dp else 94.dp
     val restHorizPad = if (spec.glass) 26.dp else 36.dp
-    val barHeightDp by animateDpAsState(
-        targetValue = if (keyboardVisible) 66.dp else restBarHeight,
-        animationSpec = spring(0.90f, 420f),
-        label = "aiBarH",
-    )
-    val barHorizPadDp by animateDpAsState(
-        targetValue = if (keyboardVisible) 18.dp else restHorizPad,
-        animationSpec = spring(0.90f, 420f),
-        label = "aiBarPadH",
-    )
-    val barBottomPadDp by animateDpAsState(
-        targetValue = if (keyboardVisible) 10.dp else 14.dp,
-        animationSpec = spring(0.90f, 420f),
-        label = "aiBarPadB",
-    )
+    val targetBarHeight = if (keyboardVisible) 66.dp else restBarHeight
+    val targetBarHorizPad = if (keyboardVisible) 18.dp else restHorizPad
+    val targetBarBottomPad = if (keyboardVisible) 10.dp else 14.dp
+    val barDpSpec: androidx.compose.animation.core.AnimationSpec<Dp> = if (fx.lightAnim) {
+        tween(150, easing = FastOutSlowInEasing)
+    } else {
+        spring(0.90f, 420f)
+    }
+    val barHeightDp = if (fx.minimalAnim) targetBarHeight else animateDpAsState(targetBarHeight, barDpSpec, label = "aiBarH").value
+    val barHorizPadDp = if (fx.minimalAnim) targetBarHorizPad else animateDpAsState(targetBarHorizPad, barDpSpec, label = "aiBarPadH").value
+    val barBottomPadDp = if (fx.minimalAnim) targetBarBottomPad else animateDpAsState(targetBarBottomPad, barDpSpec, label = "aiBarPadB").value
     val compactScrim = when {
+        fx.lite -> if (isDarkUi) 0.42f else 0.22f
         spec.glass -> if (isDarkUi) 0.16f else 0.08f
         else -> if (isDarkUi) 0.08f else 0.05f
     }
@@ -475,7 +543,7 @@ internal fun AssistantOverlay(
                 val cp = openProgress.value.coerceIn(0f, 1f)
                 val ep = expandProgress.value.coerceIn(0f, 1f)
                 if (cp > 0.001f) {
-                    val blurBmp = overlayBackdrop?.blurredSnapshot
+                    val blurBmp = if (fx.lite) null else overlayBackdrop?.blurredSnapshot
                     if (blurBmp != null && size.width > 1f && size.height > 1f) {
                         val blurAlpha = ((if (spec.glass) 0.24f else 0.36f) + 0.44f * ep) * cp
                         drawImage(
@@ -495,16 +563,18 @@ internal fun AssistantOverlay(
                 onClick = { controller.closeAssistant() },
             ),
     ) {
-        // Вращающаяся аура в цвете темы по 4 краям экрана (плавно усиливается при записи и в такт голосу)
-        EdgeAuraOverlay(
-            progressProvider = { openProgress.value.coerceIn(0f, 1f) },
-            expandProvider = { expandProgress.value.coerceIn(0f, 1f) },
-            voiceLevelProvider = { smoothVoice.value },
-            listenProgressProvider = { smoothListen.value },
-            isGlass = spec.glass,
-            isDarkUi = isDarkUi,
-            modifier = Modifier.fillMaxSize(),
-        )
+        // Вращающаяся аура в цвете темы по 4 краям экрана (в энергосбережении отключена: 0 бесконечных перерисовок и AGSL)
+        if (!fx.lite && !fx.reducedAnim) {
+            EdgeAuraOverlay(
+                progressProvider = { openProgress.value.coerceIn(0f, 1f) },
+                expandProvider = { expandProgress.value.coerceIn(0f, 1f) },
+                voiceLevelProvider = { smoothVoice.value },
+                listenProgressProvider = { smoothListen.value },
+                isGlass = spec.glass,
+                isDarkUi = isDarkUi,
+                modifier = Modifier.fillMaxSize(),
+            )
+        }
 
         val maxW = maxWidth
         val maxH = maxHeight
@@ -520,12 +590,20 @@ internal fun AssistantOverlay(
         val heroGapPx = with(density) { 10.5.dp.toPx() }
         val bottomInsetPx = maxOf(imeBottomPx, navBottomPx) + barBottomPadPx
         val heroTargetCenterX = screenWpx / 2f
-        val heroTargetCenterY = screenHpx - bottomInsetPx - inputBarHeightPx - heroGapPx - heroSizePx * 0.5f
+        val topInsetPx = WindowInsets.statusBars.getTop(density).toFloat()
+        val heroTarget = KumoMotion.heroTarget(
+            height = screenHpx,
+            width = screenWpx,
+            topInset = topInsetPx,
+            reservedBelow = bottomInsetPx + inputBarHeightPx + heroGapPx,
+            nominalSize = heroSizePx,
+        )
+        val heroTargetCenterY = heroTarget.centerY
 
         val startCenterX = if (badgeBounds != Rect.Zero) badgeBounds.center.x else screenWpx * 0.5f
         val startCenterY = if (badgeBounds != Rect.Zero) badgeBounds.center.y else screenHpx - with(density) { 48.dp.toPx() }
         val responseBottomDp = with(density) {
-            ((screenHpx - (heroTargetCenterY - heroSizePx * 0.5f)).coerceAtLeast(0f) + 14.dp.toPx()).toDp()
+            ((screenHpx - (heroTargetCenterY - heroSizePx * heroTarget.scale * 0.5f)).coerceAtLeast(0f) + 14.dp.toPx()).toDp()
         }
 
         // 1. Компактный слой (карточка ответа + живой персонаж + Ask AI): плавно сжимается и исчезает при раскрытии чата
@@ -535,8 +613,16 @@ internal fun AssistantOverlay(
         if (!controller.chatExpanded || chatInTree) {
             AnimatedVisibility(
                 visible = controller.open && !controller.chatExpanded && latestAssistant != null,
-                enter = fadeIn(tween(180)) + slideInVertically(spring(0.88f, 380f)) { it / 5 },
-                exit = fadeOut(tween(140)) + slideOutVertically(tween(140)) { it / 6 },
+                enter = when {
+                    fx.minimalAnim -> fadeIn(tween(90))
+                    fx.lightAnim -> fadeIn(tween(140)) + slideInVertically(tween(160, easing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate)) { it / 8 }
+                    else -> fadeIn(tween(180)) + slideInVertically(spring(0.88f, 380f)) { it / 5 }
+                },
+                exit = when {
+                    fx.minimalAnim -> fadeOut(tween(70))
+                    fx.lightAnim -> fadeOut(tween(110)) + slideOutVertically(tween(120)) { it / 8 }
+                    else -> fadeOut(tween(140)) + slideOutVertically(tween(140)) { it / 6 }
+                },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -573,7 +659,9 @@ internal fun AssistantOverlay(
                         val ep = expandProgress.value.coerceIn(0f, 1f)
                         val curX = startCenterX + (heroTargetCenterX - startCenterX) * p
                         val curY = startCenterY + (heroTargetCenterY - startCenterY) * p - ep * 56.dp.toPx()
-                        val baseScale = ((badgeSizePx / heroSizePx) + (1f - badgeSizePx / heroSizePx) * p).coerceAtLeast(0.24f)
+                        val startScale = (badgeSizePx / heroSizePx).coerceAtLeast(0.24f)
+                        val scaleProgress = p.coerceAtMost(1f)
+                        val baseScale = startScale + (heroTarget.scale - startScale) * scaleProgress
                         val curScale = baseScale * (1f - 0.30f * ep)
                         translationX = curX - heroSizePx / 2f
                         translationY = curY - heroSizePx / 2f
@@ -593,7 +681,9 @@ internal fun AssistantOverlay(
                     voiceLevelProvider = { smoothVoice.value },
                     isTyping = controller.inputText.isNotEmpty() || keyboardVisible,
                     typingCursorBias = (controller.inputText.length.coerceAtMost(40) / 40f),
-                    onPoke = { controller.pokeMascot() },
+                    onPoke = if (compactInteractive && heroTarget.scale >= 0.4f) {
+                        { controller.pokeMascot() }
+                    } else null,
                 )
             }
 
@@ -603,6 +693,7 @@ internal fun AssistantOverlay(
                 onVoice = ::requestOrToggleVoice,
                 compact = keyboardVisible,
                 barHeight = barHeightDp,
+                interactive = compactInteractive,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
@@ -821,6 +912,7 @@ private fun Modifier.navigationBarsPaddingSafe(): Modifier =
  */
 @Composable
 private fun Modifier.frostedAiBackdrop(alpha: Float = 0.96f): Modifier {
+    if (com.example.expressivelauncher.ui.LocalFx.current.lite) return this
     val backdrop = LocalBackdrop.current ?: return this
     val winOriginRef = remember {
         object {
@@ -933,8 +1025,10 @@ private fun AskAiInputBar(
     modifier: Modifier = Modifier,
     compact: Boolean = false,
     barHeight: androidx.compose.ui.unit.Dp = if (compact) 64.dp else 94.dp,
+    interactive: Boolean = true,
 ) {
     val spec = LocalThemeSpec.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val cs = MaterialTheme.colorScheme
     val ac = accentColors()
     val isDarkUi = cs.surface.luminance() < 0.5f
@@ -943,10 +1037,10 @@ private fun AskAiInputBar(
     val shape = CircleShape
 
     val glassInk = if (isDarkUi) Color.White else Color(0xFF1C1C1E)
-    val glassTextShadow = if (isDarkUi) {
-        Shadow(Color.Black.copy(alpha = 0.42f), Offset(0f, 1f), 5f)
-    } else {
-        Shadow(Color.White.copy(alpha = 0.55f), Offset(0f, 1f), 3f)
+    val glassTextShadow = when {
+        fx.lite -> null
+        isDarkUi -> Shadow(Color.Black.copy(alpha = 0.42f), Offset(0f, 1f), 5f)
+        else -> Shadow(Color.White.copy(alpha = 0.55f), Offset(0f, 1f), 3f)
     }
 
     // Полная адаптация под светлую и тёмную тему во всех 3 стилях (Expressive, Liquid Glass, Material You Lite)
@@ -1108,7 +1202,8 @@ private fun AskAiInputBar(
                 }
                 BasicTextField(
                     value = controller.inputText,
-                    onValueChange = { controller.inputText = it },
+                    onValueChange = { if (interactive) controller.inputText = it },
+                    enabled = interactive,
                     singleLine = true,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
                         color = textColor,
@@ -1120,7 +1215,7 @@ private fun AskAiInputBar(
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(
                         onSend = {
-                            if (controller.inputText.isNotBlank()) {
+                            if (interactive && controller.inputText.isNotBlank()) {
                                 haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
                                 keyboard?.hide()
                                 controller.send()
@@ -1162,20 +1257,22 @@ private fun AskAiInputBar(
                         )
                     }
                     .then(
-                        if (spec.glass && !isListening) Modifier.cornerGlints(CircleShape, strength = 0.7f) else Modifier,
+                        if (spec.glass && !fx.lite && !isListening) Modifier.cornerGlints(CircleShape, strength = 0.7f) else Modifier,
                     )
-                    .bouncyClickable(
-                        onClick = {
-                            haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
-                            when {
-                                isThinking -> controller.cancelGeneration()
-                                hasText && !isListening -> {
-                                    keyboard?.hide()
-                                    controller.send()
+                    .then(
+                        if (interactive) Modifier.bouncyClickable(
+                            onClick = {
+                                haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                                when {
+                                    isThinking -> controller.cancelGeneration()
+                                    hasText && !isListening -> {
+                                        keyboard?.hide()
+                                        controller.send()
+                                    }
+                                    else -> onVoice()
                                 }
-                                else -> onVoice()
-                            }
-                        },
+                            },
+                        ) else Modifier,
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1208,33 +1305,35 @@ private fun AskAiInputBar(
         }
     }
 
-    // Поглощаем нажатия, чтобы клик по полю не закрывал оверлей
-    val blockTap = Modifier.clickable(
+    // Поглощаем нажатия только пока поле действительно активно.
+    val blockTap = if (interactive) Modifier.clickable(
         interactionSource = remember { MutableInteractionSource() },
         indication = null,
         onClick = {},
-    )
+    ) else Modifier
 
-    // Шелковистый аналитический AGSL-контур в цвет темы по краям панели ввода (0 ступенек, 0 BlurMaskFilter, 0 рекомпозиций!)
-    val rimInf = rememberInfiniteTransition(label = "barRimSwirl")
-    val barSwirlRad = rimInf.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * PI).toFloat(),
-        animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
-        label = "barSwirlRad",
-    )
+    // Шелковистый аналитический AGSL-контур в цвет темы по краям панели ввода (в энергосбережении — статический контур без бесконечной анимации)
+    val rimLite = fx.lite || fx.reducedAnim
+    val barSwirlRad = if (!rimLite) {
+        rememberInfiniteTransition(label = "barRimSwirl").animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * PI).toFloat(),
+            animationSpec = infiniteRepeatable(tween(3400, easing = LinearEasing), RepeatMode.Restart),
+            label = "barSwirlRad",
+        )
+    } else null
     val barThemePalette = rememberThemeGlowPalette(cs.primary, isDarkUi)
-    val barAgslShader = remember {
-        if (Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(EDGE_GLOW_AGSL) }.getOrNull() else null
+    val barAgslShader = remember(rimLite) {
+        if (!rimLite && Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(EDGE_GLOW_AGSL) }.getOrNull() else null
     }
-    val barAgslPaint = remember { android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
+    val barAgslPaint = remember(rimLite) { if (rimLite) null else android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG) }
 
     val smoothVoiceRimModifier = Modifier.drawWithContent {
         drawContent()
         val lp = smoothListenState.value.coerceIn(0f, 1f)
         if (lp <= 0.005f || size.width <= 1f || size.height <= 1f) return@drawWithContent
         val vl = smoothVoiceState.value.coerceIn(0f, 1f)
-        if (Build.VERSION.SDK_INT >= 33 && barAgslShader != null) {
+        if (Build.VERSION.SDK_INT >= 33 && barAgslShader != null && barAgslPaint != null && barSwirlRad != null) {
             val spreadPx = (6.5f + vl * 11f).dp.toPx() * lp
             val rimPx = (2.0f + vl * 1.5f).dp.toPx() * lp
             barAgslShader.setFloatUniform("uSize", size.width, size.height)
@@ -1292,7 +1391,7 @@ private fun AskAiInputBar(
             modifier = modifier
                 .then(blockTap)
                 .then(smoothVoiceRimModifier)
-                .liquidPress(subtle = true),
+                .then(if (interactive) Modifier.liquidPress(subtle = true) else Modifier),
         ) {
             barContent()
         }
@@ -1300,7 +1399,7 @@ private fun AskAiInputBar(
         Box(
             modifier = modifier
                 .then(blockTap)
-                .shadow(if (spec.shadows) 18.dp else 6.dp, shape, clip = false)
+                .then(if (fx.lite) Modifier else Modifier.shadow(if (spec.shadows) 18.dp else 6.dp, shape, clip = false))
                 .clip(shape)
                 .frostedAiBackdrop(alpha = 0.96f)
                 .background(bgBrush)
@@ -1327,6 +1426,7 @@ private fun CompactResponseBubble(
     onExpand: () -> Unit,
 ) {
     val context = LocalContext.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val spec = LocalThemeSpec.current
     val cs = MaterialTheme.colorScheme
     val isDarkUi = cs.surface.luminance() < 0.5f
@@ -1435,7 +1535,7 @@ private fun CompactResponseBubble(
                         modifier = Modifier
                             .widthIn(min = 68.dp, max = 278.dp)
                             .then(blockTap)
-                            .shadow(if (spec.shadows) 12.dp else 3.dp, userShape, clip = false)
+                            .then(if (fx.lite) Modifier else Modifier.shadow(if (spec.shadows) 12.dp else 3.dp, userShape, clip = false))
                             .clip(userShape)
                             .frostedAiBackdrop(alpha = 0.94f)
                             .background(userBrush)
@@ -1458,7 +1558,7 @@ private fun CompactResponseBubble(
                     Row(
                         modifier = Modifier
                             .padding(start = 6.dp)
-                            .shadow(if (spec.shadows) 6.dp else 1.dp, CircleShape, clip = false)
+                            .then(if (fx.lite) Modifier else Modifier.shadow(if (spec.shadows) 6.dp else 1.dp, CircleShape, clip = false))
                             .clip(CircleShape)
                             .frostedAiBackdrop(alpha = 0.92f)
                             .background(pillBg)
@@ -1591,7 +1691,7 @@ private fun CompactResponseBubble(
                                 indication = null,
                                 onClick = onExpand,
                             )
-                            .shadow(if (spec.shadows) 14.dp else 3.dp, aiShape, clip = false)
+                            .then(if (fx.lite) Modifier else Modifier.shadow(if (spec.shadows) 14.dp else 3.dp, aiShape, clip = false))
                             .clip(aiShape)
                             .frostedAiBackdrop(alpha = 0.95f)
                             .background(aiBrush)
@@ -1768,6 +1868,7 @@ private fun ExpandedChatSheet(
     modifier: Modifier = Modifier,
 ) {
     val settings = LocalSettings.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
     val spec = LocalThemeSpec.current
     val cs = MaterialTheme.colorScheme
     val ac = accentColors()
@@ -1808,7 +1909,6 @@ private fun ExpandedChatSheet(
 
     val sheetBody: @Composable () -> Unit = {
         val ctx = LocalContext.current
-        val isRu = ctx.resources.configuration.locales[0].language.equals("ru", ignoreCase = true)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1874,25 +1974,13 @@ private fun ExpandedChatSheet(
 
         // Лента сообщений (или быстрые подсказки, если диалог пуст)
         if (controller.messages.isEmpty()) {
-            val suggestions = remember(isRu) {
-                if (isRu) {
-                    listOf(
-                        "Сделай всё на свой вкус",
-                        "Тёмная тема",
-                        "Включи фонарик",
-                        "Сколько заряд батареи?",
-                        "Сделай иконки круглыми",
-                    )
-                } else {
-                    listOf(
-                        "Style my home screen",
-                        "Dark mode",
-                        "Turn on flashlight",
-                        "Battery status",
-                        "Make icons round",
-                    )
-                }
-            }
+            val suggestions = listOf(
+                stringResource(R.string.kumo_suggest_style_home),
+                stringResource(R.string.kumo_suggest_dark_theme),
+                stringResource(R.string.kumo_suggest_flashlight),
+                stringResource(R.string.kumo_suggest_battery),
+                stringResource(R.string.kumo_suggest_round_icons),
+            )
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -1937,7 +2025,7 @@ private fun ExpandedChatSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .animateItem(),
+                        .then(if (fx.reducedAnim) Modifier else Modifier.animateItem()),
                     horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
                 ) {
                     val bubbleBg = when {
@@ -2001,6 +2089,7 @@ private fun ExpandedChatSheet(
             onVoice = onVoice,
             compact = true,
             barHeight = 62.dp,
+            interactive = controller.open && controller.chatExpanded,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 4.dp),
@@ -2036,13 +2125,636 @@ private fun ExpandedChatSheet(
             modifier = modifier
                 .fillMaxWidth()
                 .then(blockTap)
-                .shadow(18.dp, shape, clip = false)
+                .then(if (fx.lite) Modifier else Modifier.shadow(18.dp, shape, clip = false))
                 .clip(shape)
                 .frostedAiBackdrop(alpha = 0.96f)
                 .background(sheetBg)
                 .border(0.85.dp, sheetRim, shape),
         ) {
             sheetBody()
+        }
+    }
+}
+
+// ============================================================================
+// МЕНЮ ПО ДОЛГОМУ ЗАЖАТИЮ НА КУМО (В ТОЧЬ-ТОЧЬ КАК В EXPRESSIVE KEYBOARD)
+// ============================================================================
+
+@Composable
+private fun KumoAnchoredMenuBox(
+    anchor: Rect,
+    gapDp: Dp = 14.dp,
+    content: @Composable () -> Unit,
+) {
+    val density = LocalDensity.current
+    val gap = with(density) { gapDp.roundToPx() }
+    val margin = with(density) { 16.dp.roundToPx() }
+    val topSafe = WindowInsets.statusBars.getTop(density) + margin
+    val bottomSafe = WindowInsets.navigationBars.getBottom(density) + margin
+    Layout(content = content, modifier = Modifier.fillMaxSize()) { measurables, constraints ->
+        val availH = (constraints.maxHeight - topSafe - bottomSafe).coerceAtLeast(1)
+        val placeable = measurables.first().measure(
+            Constraints(maxWidth = (constraints.maxWidth - 2 * margin).coerceAtLeast(1), maxHeight = availH),
+        )
+        layout(constraints.maxWidth, constraints.maxHeight) {
+            val maxX = (constraints.maxWidth - placeable.width - margin).coerceAtLeast(margin)
+            val maxY = (constraints.maxHeight - bottomSafe - placeable.height).coerceAtLeast(topSafe)
+            val x = if (anchor == Rect.Zero) {
+                ((constraints.maxWidth - placeable.width) / 2).coerceIn(margin, maxX)
+            } else {
+                (anchor.center.x - placeable.width / 2f).roundToInt().coerceIn(margin, maxX)
+            }
+            val y = if (anchor == Rect.Zero) {
+                ((constraints.maxHeight - placeable.height) / 2).coerceIn(topSafe, maxY)
+            } else {
+                val fitsAbove = anchor.top - gap - placeable.height >= topSafe
+                (if (fitsAbove) anchor.top - gap - placeable.height else anchor.bottom + gap).roundToInt()
+                    .coerceIn(topSafe, maxY)
+            }
+            placeable.place(x, y)
+        }
+    }
+}
+
+private data class KumoExpressiveMenuEntry(
+    val title: String,
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val destructive: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+private fun kumoMenuGroupShape(index: Int, count: Int): RoundedCornerShape {
+    val big = 22.dp
+    val small = 8.dp
+    val top = if (index == 0) big else small
+    val bottom = if (index == count - 1) big else small
+    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+}
+
+private fun kumoMenuItemShape(index: Int, count: Int): RoundedCornerShape {
+    val big = 20.dp
+    val small = 8.dp
+    val top = if (index == 0) big else small
+    val bottom = if (index == count - 1) big else small
+    return RoundedCornerShape(topStart = top, topEnd = top, bottomStart = bottom, bottomEnd = bottom)
+}
+
+/**
+ * Меню долгого нажатия на Кумо поверх рабочего стола (вне backdropSource), чтобы LiquidSurface
+ * и ThemedSurface(blurPanel) получали живой снимок стола (LocalBackdrop) с настоящим преломлением
+ * и размытием иконок/виджетов под собой — точно так же, как при удержании приложения.
+ */
+@Composable
+internal fun KumoLongPressMenuOverlay(controller: AssistantController) {
+    if (!controller.longPressMenuOpen) return
+    val ctx = LocalContext.current
+    val settings = LocalSettings.current
+    val haptics = LocalHaptics.current
+    val isRu = ctx.resources.configuration.locales[0].language.equals("ru", ignoreCase = true)
+    val supportStatus by com.example.expressivelauncher.ai.ExpressiveSupportClient.status.collectAsState()
+    val dismiss = { controller.longPressMenuOpen = false }
+    BackHandler(onBack = dismiss)
+    KumoLongPressMenuPopup(
+        anchor = controller.longPressMenuAnchor,
+        isRu = isRu,
+        isAccentStyle = settings.aiCharacterStyle == com.example.expressivelauncher.data.AiCharacterStyle.DYNAMIC,
+        status = supportStatus,
+        workerUrl = settings.aiWorkerUrl,
+        selectedProModel = settings.aiProModel,
+        onDismiss = dismiss,
+        onSelectProModel = { id, label ->
+            if (supportStatus.isSupporter) {
+                controller.setProModel(id)
+                dismiss()
+                LauncherToast.show(
+                    ctx.uiString(R.string.kumo_model_selected, label),
+                )
+            } else {
+                dismiss()
+                val price = supportStatus.offer.priceRub
+                LauncherToast.show(
+                    ctx.uiString(R.string.kumo_pro_model_from_price, price),
+                )
+                controller.openSupportSettings()
+            }
+        },
+        onToggleAccent = {
+            haptics.play(HapticKind.TICK, HapticGroup.TOUCH)
+            controller.toggleCharacterStyle()
+            dismiss()
+        },
+        onOpenSupport = {
+            dismiss()
+            controller.openSupportSettings()
+        },
+        onOpenKumoSettings = {
+            dismiss()
+            controller.openKumoSettings()
+        },
+        onHideKumo = {
+            dismiss()
+            controller.hideKumoButton()
+            LauncherToast.show(
+                ctx.uiString(R.string.kumo_hidden_restore_hint),
+            )
+        },
+    )
+}
+
+@Composable
+private fun KumoLongPressMenuPopup(
+    anchor: Rect,
+    isRu: Boolean,
+    isAccentStyle: Boolean,
+    status: com.example.expressivelauncher.ai.LauncherSupportStatus,
+    workerUrl: String,
+    selectedProModel: String,
+    onDismiss: () -> Unit,
+    onSelectProModel: (String, String) -> Unit,
+    onToggleAccent: () -> Unit,
+    onOpenSupport: () -> Unit,
+    onOpenKumoSettings: () -> Unit,
+    onHideKumo: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    val spec = LocalThemeSpec.current
+    val settings = LocalSettings.current
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val glass = spec.glass
+    val panelBlur = !fx.lite && spec.accentChrome && settings.blurEverywhere
+    val dark = cs.surface.luminance() < 0.5f
+    val glassBg = if (dark) com.example.expressivelauncher.ui.home.LiquidDarkMenuColor else Color(0xFFF6F7FB)
+    val glassInk = if (dark) Color.White else Color(0xFF1C1C1E)
+    val glassMuted = glassInk.copy(alpha = 0.68f)
+    val glassDanger = if (dark) Color(0xFFFF8B83) else Color(0xFFB2221B)
+    val ga = if (glass) com.example.expressivelauncher.ui.theme.glassAccentColors() else null
+    val menuInk = if (glass) glassInk else cs.onSurface
+    val menuMuted = if (glass) glassMuted else cs.onSurfaceVariant
+    val menuAccent = ga?.tint ?: cs.primary
+    val menuAccentBg = ga?.softBg ?: cs.primaryContainer.copy(alpha = 0.55f)
+    var modelsExpanded by remember { mutableStateOf(false) }
+    var quotaLoaded by remember { mutableStateOf(status.loaded) }
+    var quotaLoadFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val result = com.example.expressivelauncher.ai.ExpressiveSupportClient.refreshStatus(ctx, workerUrl)
+        quotaLoaded = result.isSuccess || status.loaded
+        quotaLoadFailed = result.isFailure && !status.loaded
+    }
+    val proModels = com.example.expressivelauncher.ui.settings.supportModelOptions(isRu)
+    val activeModel = proModels.firstOrNull { it.first == selectedProModel } ?: proModels.first()
+    val groups = listOf(
+        listOf(
+            KumoExpressiveMenuEntry(
+                title = if (isAccentStyle) {
+                    stringResource(R.string.kumo_classic_blue)
+                } else {
+                    stringResource(R.string.kumo_use_accent)
+                },
+                icon = Icons.Rounded.Palette,
+                onClick = onToggleAccent,
+            ),
+            KumoExpressiveMenuEntry(
+                title = stringResource(R.string.kumo_settings_menu),
+                icon = Icons.Rounded.AutoAwesome,
+                onClick = onOpenKumoSettings,
+            ),
+        ),
+        listOf(
+            KumoExpressiveMenuEntry(
+                title = stringResource(R.string.kumo_hide_from_screen),
+                icon = Icons.Rounded.VisibilityOff,
+                destructive = true,
+                onClick = onHideKumo,
+            ),
+        ),
+    )
+
+    val popAnim = remember { Animatable(0f) }
+    LaunchedEffect(Unit) {
+        popAnim.animateTo(1f, spring(dampingRatio = 0.76f, stiffness = 460f))
+    }
+
+    val totalGroups = groups.size + 1
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.24f * popAnim.value.coerceIn(0f, 1f)))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            ),
+    ) {
+            KumoAnchoredMenuBox(anchor = anchor) {
+                Column(
+                    modifier = Modifier
+                        .widthIn(max = 304.dp)
+                        .width(304.dp)
+                        .graphicsLayer {
+                            val p = popAnim.value
+                            alpha = p.coerceIn(0f, 1f)
+                            val sc = 0.84f + 0.16f * p
+                            scaleX = sc
+                            scaleY = sc
+                        }
+                        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {}
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    if (!status.isSupporter) {
+                        KumoFreeLimitsHeroCard(
+                            status = status,
+                            quotaLoaded = quotaLoaded,
+                            quotaLoadFailed = quotaLoadFailed,
+                            onClick = onOpenSupport,
+                        )
+                        Spacer(Modifier.height(3.dp))
+                    }
+
+                    com.example.expressivelauncher.ui.settings.SupportEntryBanner(
+                        onClick = onOpenSupport,
+                        height = 58.dp,
+                        cornerRadius = 22.dp,
+                        compact = true,
+                    )
+                    Spacer(Modifier.height(1.dp))
+
+                    val modelGroupShape = kumoMenuGroupShape(0, totalGroups)
+                    val modelGroupContent: @Composable () -> Unit = {
+                        Column(modifier = Modifier.padding(4.dp)) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .then(if (glass) Modifier.liquidPress(subtle = true) else Modifier)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .clickable { modelsExpanded = !modelsExpanded }
+                                    .heightIn(min = 48.dp)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                com.example.expressivelauncher.ui.settings.ProModelBrandIcon(
+                                    modelId = activeModel.first,
+                                    color = menuAccent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        stringResource(R.string.kumo_pro_model_title),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = menuMuted,
+                                    )
+                                    Text(
+                                        activeModel.second,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = menuInk,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    if (modelsExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = menuMuted,
+                                )
+                            }
+                            if (modelsExpanded) {
+                                proModels.forEachIndexed { idx, (id, title, _) ->
+                                    val selected = selectedProModel == id || (id == "auto" && selectedProModel.isBlank())
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(if (glass) Modifier.liquidPress(subtle = true) else Modifier)
+                                            .clip(kumoMenuItemShape(idx, proModels.size))
+                                            .background(if (selected && status.isSupporter) menuAccentBg else Color.Transparent)
+                                            .clickable { onSelectProModel(id, title) }
+                                            .padding(horizontal = 14.dp, vertical = 9.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    ) {
+                                        com.example.expressivelauncher.ui.settings.ProModelBrandIcon(
+                                            modelId = id,
+                                            color = if (selected && status.isSupporter) menuAccent else menuMuted,
+                                            modifier = Modifier.size(19.dp),
+                                        )
+                                        Text(
+                                            text = title,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = if (selected && status.isSupporter) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = if (status.isSupporter) menuInk else menuMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (!status.isSupporter) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Lock,
+                                                contentDescription = null,
+                                                tint = menuMuted.copy(alpha = 0.65f),
+                                                modifier = Modifier.size(14.dp),
+                                            )
+                                        } else if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = menuAccent,
+                                                modifier = Modifier.size(17.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (glass) {
+                        LiquidSurface(
+                            depth = com.example.expressivelauncher.ui.components.GlassDepth.CONTEXT_MENU,
+                            shape = modelGroupShape,
+                            color = glassBg,
+                            alpha = 0.66f,
+                            frosted = true,
+                            tintAlphaOverride = if (dark) 0.56f else 0.64f,
+                            shadow = true,
+                            contentColor = glassInk,
+                            modifier = Modifier.fillMaxWidth().liquidPress(draggablePanel = true),
+                        ) { modelGroupContent() }
+                    } else {
+                        com.example.expressivelauncher.ui.components.ThemedSurface(
+                            shape = modelGroupShape,
+                            color = cs.surfaceContainerLow,
+                            contentColor = cs.onSurface,
+                            shadowElevation = 3.dp,
+                            blurPanel = panelBlur,
+                            modifier = Modifier.fillMaxWidth(),
+                        ) { modelGroupContent() }
+                    }
+
+                    groups.forEachIndexed { gi, entries ->
+                        val groupShape = kumoMenuGroupShape(gi + 1, totalGroups)
+                        val groupContent: @Composable () -> Unit = {
+                            Column(modifier = Modifier.padding(4.dp)) {
+                                entries.forEachIndexed { idx, entry ->
+                                    if (glass && idx > 0) {
+                                        Box(
+                                            Modifier.fillMaxWidth()
+                                                .padding(start = 46.dp, end = 12.dp)
+                                                .height(0.5.dp)
+                                                .background(glassInk.copy(alpha = 0.12f)),
+                                        )
+                                    }
+                                    val tint = when {
+                                        entry.destructive -> if (glass) glassDanger else cs.error
+                                        else -> menuMuted
+                                    }
+                                    val textColor = when {
+                                        entry.destructive -> if (glass) glassDanger else cs.error
+                                        else -> menuInk
+                                    }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .then(if (glass) Modifier.liquidPress(subtle = true) else Modifier)
+                                            .clip(kumoMenuItemShape(idx, entries.size))
+                                            .clickable(onClick = entry.onClick)
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Icon(entry.icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
+                                        Text(
+                                            text = entry.title,
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = textColor,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        if (glass) {
+                            LiquidSurface(
+                                depth = com.example.expressivelauncher.ui.components.GlassDepth.CONTEXT_MENU,
+                                shape = groupShape,
+                                color = glassBg,
+                                alpha = 0.66f,
+                                frosted = true,
+                                tintAlphaOverride = if (dark) 0.56f else 0.64f,
+                                shadow = true,
+                                contentColor = glassInk,
+                                modifier = Modifier.fillMaxWidth().liquidPress(draggablePanel = true),
+                            ) { groupContent() }
+                        } else {
+                            com.example.expressivelauncher.ui.components.ThemedSurface(
+                                shape = groupShape,
+                                color = cs.surfaceContainerLow,
+                                contentColor = cs.onSurface,
+                                shadowElevation = 3.dp,
+                                blurPanel = panelBlur,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { groupContent() }
+                        }
+                    }
+                }
+            }
+        }
+}
+
+@Composable
+private fun KumoFreeLimitsHeroCard(
+    status: com.example.expressivelauncher.ai.LauncherSupportStatus,
+    quotaLoaded: Boolean,
+    quotaLoadFailed: Boolean,
+    onClick: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    val glass = LocalThemeSpec.current.glass
+    val dark = cs.surface.luminance() < 0.5f
+    val glassBg = if (dark) com.example.expressivelauncher.ui.home.LiquidDarkMenuColor else Color(0xFFF6F7FB)
+    val glassInk = if (dark) Color.White else Color(0xFF1C1C1E)
+    val ga = if (glass) com.example.expressivelauncher.ui.theme.glassAccentColors() else null
+    val shape = RoundedCornerShape(22.dp)
+    val cardContent: @Composable () -> Unit = {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .clickable(onClick = onClick)
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Bolt,
+                    contentDescription = null,
+                    tint = ga?.tint ?: cs.primary,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = stringResource(R.string.kumo_daily_limits),
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (glass) glassInk else cs.onSurface,
+                    modifier = Modifier.weight(1f),
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = ga?.softBg ?: cs.secondaryContainer,
+                    contentColor = ga?.tint ?: cs.onSecondaryContainer,
+                ) {
+                    Text(
+                        text = stringResource(R.string.kumo_limits_free),
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                    )
+                }
+            }
+            if (quotaLoaded) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    KumoFreeLimitMiniTile(
+                        label = stringResource(R.string.kumo_limit_label),
+                        bucket = status.launcherAi,
+                        isSeconds = false,
+                        iconKind = 1,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KumoFreeLimitMiniTile(
+                        label = stringResource(R.string.kumo_limit_text),
+                        bucket = status.kbText,
+                        isSeconds = false,
+                        iconKind = 0,
+                        modifier = Modifier.weight(1f),
+                    )
+                    KumoFreeLimitMiniTile(
+                        label = "Whisper",
+                        bucket = status.whisperSec,
+                        isSeconds = true,
+                        iconKind = 2,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            } else {
+                Text(
+                    text = if (quotaLoadFailed) {
+                        stringResource(R.string.kumo_limits_failed)
+                    } else {
+                        stringResource(R.string.kumo_limits_loading)
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (glass) glassInk.copy(alpha = 0.68f) else cs.onSurfaceVariant,
+                    modifier = Modifier.padding(horizontal = 2.dp, vertical = 4.dp),
+                )
+            }
+        }
+    }
+    if (glass) {
+        LiquidSurface(
+            depth = com.example.expressivelauncher.ui.components.GlassDepth.CONTEXT_MENU,
+            shape = shape,
+            color = glassBg,
+            alpha = 0.66f,
+            frosted = true,
+            tintAlphaOverride = if (dark) 0.56f else 0.64f,
+            shadow = true,
+            contentColor = glassInk,
+            modifier = Modifier.fillMaxWidth().liquidPress(draggablePanel = true),
+        ) { cardContent() }
+    } else {
+        val spec = LocalThemeSpec.current
+        val panelBlur = !com.example.expressivelauncher.ui.LocalFx.current.lite && spec.accentChrome && LocalSettings.current.blurEverywhere
+        com.example.expressivelauncher.ui.components.ThemedSurface(
+            shape = shape,
+            color = cs.surfaceContainerLow,
+            contentColor = cs.onSurface,
+            shadowElevation = 3.dp,
+            blurPanel = panelBlur,
+            modifier = Modifier.fillMaxWidth(),
+        ) { cardContent() }
+    }
+}
+
+@Composable
+private fun KumoFreeLimitMiniTile(
+    label: String,
+    bucket: com.example.expressivelauncher.ai.SupportQuotaBucket,
+    isSeconds: Boolean,
+    iconKind: Int,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val glass = LocalThemeSpec.current.glass
+    val dark = cs.surface.luminance() < 0.5f
+    val glassInk = if (dark) Color.White else Color(0xFF1C1C1E)
+    val ga = if (glass) com.example.expressivelauncher.ui.theme.glassAccentColors() else null
+    val limit = bucket.limit.coerceAtLeast(1)
+    val remaining = (bucket.limit - bucket.used).coerceAtLeast(0)
+    val fraction = (remaining.toFloat() / limit.toFloat()).coerceIn(0f, 1f)
+    val animatedFrac by animateFloatAsState(
+        targetValue = fraction,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 320f),
+        label = "kumoFreeLimitFrac",
+    )
+    val accent = if (remaining == 0) cs.error else (ga?.tint ?: cs.primary)
+    val valueText = if (isSeconds) {
+        val totMin = (bucket.limit / 60).coerceAtLeast(1)
+        val remMin = kotlin.math.ceil(remaining / 60.0).toInt().coerceAtMost(totMin)
+        "$remMin/$totMin"
+    } else {
+        "$remaining/${bucket.limit}"
+    }
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(if (glass) glassInk.copy(alpha = if (dark) 0.08f else 0.05f) else cs.surfaceContainer)
+            .padding(horizontal = 8.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            when (iconKind) {
+                0 -> Icon(Icons.Rounded.AutoFixHigh, null, tint = accent, modifier = Modifier.size(15.dp))
+                1 -> Icon(Icons.Rounded.AutoAwesome, null, tint = accent, modifier = Modifier.size(15.dp))
+                else -> Icon(Icons.Rounded.GraphicEq, null, tint = accent, modifier = Modifier.size(15.dp))
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (glass) glassInk.copy(alpha = 0.68f) else cs.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Text(
+            text = if (isSeconds) (stringResource(R.string.kumo_limit_minutes_short, valueText)) else valueText,
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = if (remaining == 0) cs.error else if (glass) glassInk else cs.onSurface,
+            maxLines = 1,
+        )
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(4.dp)
+                .clip(CircleShape)
+                .background(if (glass) glassInk.copy(alpha = if (dark) 0.14f else 0.10f) else cs.surfaceContainerHighest),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .fillMaxWidth(animatedFrac)
+                    .clip(CircleShape)
+                    .background(accent),
+            )
         }
     }
 }

@@ -296,6 +296,51 @@ object MonoSynth {
         return out
     }
 
+    /** Last resort for illustrated icons without a monochrome layer. Preserve internal
+     * contrast as opacity, instead of tinting an opaque square or flattening the logo.
+     * Called on the icon loader once and cached together with the other masks.
+     */
+    fun tonalMark(full: Bitmap, foreground: Bitmap? = null): Bitmap? {
+        val s = full.width
+        if (s < 8 || full.height != s) return null
+        val pixels = IntArray(s * s)
+        val layer = foreground ?: full
+        layer.getPixels(pixels, 0, s, 0, 0, s, s)
+        val isolated = pixels.count { Color.alpha(it) < 32 } > pixels.size / 4
+        if (!isolated && foreground != null) full.getPixels(pixels, 0, s, 0, 0, s, s)
+        // Sample all four sides. Median rejects strokes that reach one edge.
+        val inset = s / 12
+        val last = s - inset - 1
+        val samples = IntArray(64) { index ->
+            val t = inset + (last - inset) * (index % 16) / 15
+            when (index / 16) {
+                0 -> pixels[inset * s + t]
+                1 -> pixels[last * s + t]
+                2 -> pixels[t * s + inset]
+                else -> pixels[t * s + last]
+            }
+        }
+        val red = samples.map { Color.red(it) }.sorted()[32]
+        val green = samples.map { Color.green(it) }.sorted()[32]
+        val blue = samples.map { Color.blue(it) }.sorted()[32]
+        var visible = 0
+        for (i in pixels.indices) {
+            val p = pixels[i]
+            val tone = if (isolated) {
+                val light = (0.30f * Color.red(p) + 0.59f * Color.green(p) + 0.11f * Color.blue(p)) / 255f
+                0.24f + 0.76f * light
+            } else {
+                val contrast = diff(p, red, green, blue)
+                ((contrast - 0.045f) * 1.65f).coerceIn(0f, 1f)
+            }
+            val a = (Color.alpha(p) * tone).toInt().coerceIn(0, 255)
+            if (a > 44) visible++
+            pixels[i] = a shl 24
+        }
+        if (visible < pixels.size / 100) return null
+        return normalize(pixels, s)
+    }
+
     private fun diff(p: Int, r: Int, g: Int, b: Int): Float {
         val dr = Color.red(p) - r
         val dg = Color.green(p) - g

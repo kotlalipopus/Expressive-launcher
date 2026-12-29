@@ -34,6 +34,7 @@ data class LockNotificationItem(
     val text: String,
     val postTime: Long,
     val contentIntent: PendingIntent?,
+    val profile: android.os.UserHandle? = null,
 )
 
 /** Активные уведомления для экрана блокировки с возможностью удаления свайпом или кнопкой. */
@@ -137,9 +138,9 @@ class BadgeListenerService : NotificationListenerService() {
                     text = text,
                     postTime = sbn.postTime,
                     contentIntent = sbn.notification.contentIntent,
+                    profile = sbn.user,
                 )
             }
-            .take(12)
             .toList()
         LockNotifications.set(lockItems)
     }
@@ -250,6 +251,9 @@ class GestureAccessibilityService : AccessibilityService() {
             Build.VERSION.SDK_INT >= 28 && instance?.performGlobalAction(GLOBAL_ACTION_LOCK_SCREEN) == true
 
         fun openRecents(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_RECENTS) == true
+
+        /** Разделённый экран (планшетный режим). */
+        fun toggleSplitScreen(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN) == true
 
         fun openNotifications(): Boolean = instance?.performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS) == true
     }

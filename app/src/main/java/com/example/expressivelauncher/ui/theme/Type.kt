@@ -29,8 +29,25 @@ fun customFontFile(filesDir: File, rev: Int): File =
  * Семейство для выбранного шрифта. Системные семейства задаются по имени на устройстве по всем весам,
  * поэтому сдвиг жирности работает и для них; у файла шрифта вес выставляется осью wght (у статичных шрифтов она игнорируется).
  */
+private val bundledFonts = mutableMapOf<Int, FontFamily>()
+
+private fun bundledFont(resId: Int): FontFamily = synchronized(bundledFonts) {
+    bundledFonts.getOrPut(resId) {
+        FontFamily(
+            weights.map { w ->
+                Font(
+                    resId,
+                    w,
+                    variationSettings = FontVariation.Settings(FontVariation.weight(w.weight)),
+                )
+            },
+        )
+    }
+}
+
 fun resolveFontFamily(font: AppFont, filesDir: File, rev: Int): FontFamily = when {
     font == AppFont.SYSTEM -> FontFamily.Default
+    font.resId != null -> runCatching { bundledFont(font.resId) }.getOrDefault(FontFamily.Default)
     font == AppFont.CUSTOM -> {
         val file = customFontFile(filesDir, rev)
         if (!file.exists()) FontFamily.Default

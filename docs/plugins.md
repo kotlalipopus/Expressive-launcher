@@ -1,6 +1,8 @@
 # JavaScript plugins for Expressive Launcher
 
-Open **Launcher Settings → Plugins → Import JavaScript file** and select a UTF-8 `.js` file up to 64 KB. You can keep up to three plugins and enable, disable, or remove each one separately. Enabled plugins appear in a column on the home screen.
+Open **Launcher Settings → Plugins → Import JavaScript file** and select a UTF-8 `.js` file up to 64 KB. You can keep up to eight plugins and enable, disable, or remove each one separately. Enabled plugins appear in a column on the home screen.
+
+Imported plugins start disabled. Turn on the plugin and approve the capabilities you need. See the [SDK guide](SDK.md) for packages, permissions and events.
 
 ## Write a plugin
 

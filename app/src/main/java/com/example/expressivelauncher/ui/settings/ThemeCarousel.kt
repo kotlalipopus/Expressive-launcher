@@ -27,7 +27,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
@@ -103,9 +103,10 @@ internal fun ThemeCarousel(spec: ThemeSpec, onSelect: (ThemeSpec) -> Unit) {
                         selected.lite -> R.raw.preview_lite to R.drawable.preview_lite_still
                         else -> R.raw.preview_expressive to R.drawable.preview_expressive_still
                     }
+                    val fx = com.example.expressivelauncher.ui.LocalFx.current
                     Box(Modifier.fillMaxSize()) {
                         Image(painterResource(poster), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                        if (selected == spec && inView && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) {
+                        if (!fx.lite && !fx.pauseBackground && selected == spec && inView && lifecycle.isAtLeast(Lifecycle.State.RESUMED)) {
                             key(clip) {
                                 AndroidView(factory = { ThemeVideo(it, clip) }, modifier = Modifier.fillMaxSize(),
                                     onRelease = { it.close() })

@@ -1,61 +1,41 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class, androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 
+
 package com.example.expressivelauncher.ui.settings
+
+import com.example.expressivelauncher.data.uiString
 
 import android.Manifest
 import android.content.Intent
-import android.content.pm.PackageManager
+import com.example.expressivelauncher.ai.ExpressiveSupportClient
 import android.provider.Settings as SysSettings
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Hearing
 import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.Info
-import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Place
 import androidx.compose.material.icons.rounded.PrivacyTip
 import androidx.compose.material.icons.rounded.RecordVoiceOver
-import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Security
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -77,7 +57,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -85,9 +65,7 @@ import androidx.core.content.ContextCompat
 import com.example.expressivelauncher.LauncherViewModel
 import com.example.expressivelauncher.R
 import com.example.expressivelauncher.ai.AiEndpointConfig
-import com.example.expressivelauncher.ai.AiToolSchemas
 import com.example.expressivelauncher.ai.CloudAiClient
-import com.example.expressivelauncher.ai.WorkerHealthInfo
 import com.example.expressivelauncher.ai.MascotActivity
 import com.example.expressivelauncher.ai.MascotEmotion
 import com.example.expressivelauncher.ai.MascotExpression
@@ -134,7 +112,7 @@ internal fun AiAssistantPage(vm: LauncherViewModel) {
         if (granted) {
             upd { it.copy(aiWakeWordEnabled = true) }
         } else {
-            com.example.expressivelauncher.ui.components.LauncherToast.show(context.getString(R.string.ai_mic_denied))
+            com.example.expressivelauncher.ui.components.LauncherToast.show(context.uiString(R.string.ai_mic_denied))
         }
     }
 
@@ -167,24 +145,7 @@ internal fun AiAssistantPage(vm: LauncherViewModel) {
     }
     val (emo, gest, intensity) = demoEmotions[demoIdx % demoEmotions.size]
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    AiSettingsTabBar(
-        selectedTab = selectedTab,
-        onSelect = { selectedTab = it },
-    )
-
-    AnimatedContent(
-        targetState = selectedTab,
-        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
-        label = "aiSettingsTab",
-    ) { tab ->
-        Column(modifier = Modifier.fillMaxWidth()) {
-            if (tab == 1) {
-                AiDetailsTab(settings = s, isRu = isRu)
-                return@Column
-            }
-
-            SettingsSection(stringResource(R.string.preview)) {
+    SettingsSection(stringResource(R.string.preview)) {
         GroupItem(onClick = { demoIdx++ }) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(20.dp),
@@ -242,6 +203,37 @@ internal fun AiAssistantPage(vm: LauncherViewModel) {
         ) { v -> upd { it.copy(aiButtonPlacement = v) } }
     }
 
+    val supportStatus by ExpressiveSupportClient.status.collectAsState()
+    var quotaLoadFailed by remember { mutableStateOf(false) }
+    LaunchedEffect(s.aiWorkerUrl) {
+        ExpressiveSupportClient.hydrateFromCache(context)
+        quotaLoadFailed = ExpressiveSupportClient.refreshStatus(context, s.aiWorkerUrl).isFailure
+    }
+    if (supportStatus.packCredits <= 0) {
+        SettingsSection(stringResource(R.string.support_free_daily_limits)) {
+            GroupItem {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    if (supportStatus.loaded && !quotaLoadFailed) {
+                        SupportQuotaRow(
+                            stringResource(R.string.ai_usage_kumo_requests),
+                            supportStatus.launcherAi
+                        )
+                    } else {
+                        Text(
+                            if (quotaLoadFailed) {
+                                stringResource(R.string.ai_usage_limits_failed)
+                            } else {
+                                stringResource(R.string.ai_usage_limits_loading)
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     SettingsSection(stringResource(R.string.ai_voice_section)) {
         ToggleItem(
             Icons.Rounded.Mic,
@@ -290,7 +282,7 @@ internal fun AiAssistantPage(vm: LauncherViewModel) {
         ) { v -> upd { it.copy(aiVoiceAutoSpeak = v) } }
 
         val voiceChoices = remember(voiceOptions) {
-            listOf("" to context.getString(R.string.ai_tts_voice_auto)) + voiceOptions.map { it.id to it.label }
+            listOf("" to context.uiString(R.string.ai_tts_voice_auto)) + voiceOptions.map { it.id to it.label }
         }
         ChoiceItem(
             Icons.Rounded.GraphicEq,
@@ -354,7 +346,7 @@ internal fun AiAssistantPage(vm: LauncherViewModel) {
                     OutlinedTextField(
                         value = s.aiWorkerUrl,
                         onValueChange = { v -> upd { it.copy(aiWorkerUrl = v.trim()) } },
-                        placeholder = { Text("https://expressive-ai.example.workers.dev") },
+                        placeholder = { Text("https://ai.example.com") },
                         singleLine = true,
                         shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.fillMaxWidth(),
@@ -499,517 +491,6 @@ internal fun AiAssistantPage(vm: LauncherViewModel) {
         GroupItem {
             Column(Modifier.padding(12.dp)) {
                 InfoCard(Icons.Rounded.Cloud, stringResource(R.string.ai_cloud_info))
-            }
-        }
-    }
-        }
-    }
-}
-
-@Composable
-private fun AiSettingsTabBar(
-    selectedTab: Int,
-    onSelect: (Int) -> Unit,
-) {
-    val cs = MaterialTheme.colorScheme
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(top = 2.dp, bottom = 8.dp)
-            .clip(CircleShape)
-            .background(cs.surfaceContainerHigh.copy(alpha = 0.92f))
-            .border(0.75.dp, cs.outlineVariant.copy(alpha = 0.35f), CircleShape)
-            .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-    ) {
-        val tabs = listOf(
-            Icons.Rounded.Tune to stringResource(R.string.ai_tab_settings),
-            Icons.Rounded.Info to stringResource(R.string.ai_tab_details),
-        )
-        tabs.forEachIndexed { index, (icon, label) ->
-            val active = selectedTab == index
-            val bg by animateColorAsState(
-                targetValue = if (active) cs.primaryContainer else androidx.compose.ui.graphics.Color.Transparent,
-                animationSpec = tween(180),
-                label = "aiTabBg",
-            )
-            val fg by animateColorAsState(
-                targetValue = if (active) cs.onPrimaryContainer else cs.onSurfaceVariant,
-                animationSpec = tween(180),
-                label = "aiTabFg",
-            )
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .clip(CircleShape)
-                    .background(bg)
-                    .clickable { onSelect(index) }
-                    .padding(vertical = 10.dp, horizontal = 12.dp),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(7.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-                    color = fg,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun AiDetailsTab(
-    settings: Settings,
-    isRu: Boolean,
-) {
-    val cs = MaterialTheme.colorScheme
-    val scope = rememberCoroutineScope()
-    var health by remember { mutableStateOf<WorkerHealthInfo?>(null) }
-    var loadingHealth by remember { mutableStateOf(false) }
-
-    fun refreshHealth() {
-        loadingHealth = true
-        scope.launch {
-            health = CloudAiClient.fetchWorkerHealth(AiEndpointConfig.fromSettings(settings), isRu)
-            loadingHealth = false
-        }
-    }
-
-    LaunchedEffect(settings.aiProvider, settings.aiWorkerUrl) {
-        if (settings.aiProvider == AiProvider.CLOUDFLARE_FREE) {
-            refreshHealth()
-        }
-    }
-
-    val h = health
-    val isCustomApi = settings.aiProvider != AiProvider.CLOUDFLARE_FREE
-    val isOnline = isCustomApi || h?.ok == true
-
-    // 1. Красивая hero-карточка статуса и ключевых метрик
-    SettingsSection(stringResource(R.string.ai_details_status_section)) {
-        GroupItem {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    MascotCharacter(
-                        expression = MascotExpression(
-                            if (isOnline) MascotEmotion.HAPPY else MascotEmotion.CURIOUS,
-                            0.65f,
-                            MascotGaze.USER,
-                            MascotGesture.NONE,
-                        ),
-                        activity = MascotActivity.IDLE,
-                        size = 46.dp,
-                        style = settings.aiCharacterStyle,
-                        compact = true,
-                        animateIdle = true,
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp),
-                    ) {
-                        Text(
-                            text = if (isRu) "Кумо · Expressive AI" else "Kumo · Expressive AI",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = cs.onSurface,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        ) {
-                            val dotColor = when {
-                                loadingHealth -> cs.outline
-                                isOnline -> androidx.compose.ui.graphics.Color(0xFF34C759)
-                                else -> cs.error
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor),
-                            )
-                            Text(
-                                text = when {
-                                    isCustomApi ->
-                                        if (isRu) "Свой API (${settings.aiProvider.name})" else "Custom API (${settings.aiProvider.name})"
-                                    loadingHealth -> stringResource(R.string.ai_details_checking)
-                                    h?.ok == true ->
-                                        if (isRu) "Облако онлайн · ${h.latencyMs} мс" else "Cloud online · ${h.latencyMs} ms"
-                                    h != null -> h.error ?: if (isRu) "Недоступно" else "Unavailable"
-                                    else -> if (isRu) "Ожидание проверки" else "Ready"
-                                },
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                            )
-                        }
-                    }
-                    if (!isCustomApi) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(cs.secondaryContainer.copy(alpha = 0.85f))
-                                .clickable(enabled = !loadingHealth) { refreshHealth() },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (loadingHealth) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(16.dp),
-                                    strokeWidth = 2.dp,
-                                    color = cs.onSecondaryContainer,
-                                )
-                            } else {
-                                Icon(
-                                    Icons.Rounded.Refresh,
-                                    contentDescription = stringResource(R.string.ai_details_refresh),
-                                    tint = cs.onSecondaryContainer,
-                                    modifier = Modifier.size(19.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // 3 ровные плитки-метрики
-                val toolsCnt = h?.toolsCount?.takeIf { it > 0 } ?: AiToolSchemas.validNames.size
-                val poolCnt = if (isCustomApi) 1 else (h?.providers?.size?.takeIf { it > 0 } ?: 3)
-                val thirdValue = when {
-                    isCustomApi -> "HTTPS"
-                    h != null && h.remainingNeurons >= 0 -> "${h.remainingNeurons}"
-                    else -> "SSE"
-                }
-                val thirdLabel = when {
-                    isCustomApi -> if (isRu) "Протокол" else "Protocol"
-                    h != null && h.remainingNeurons >= 0 -> if (isRu) "Резерв CF" else "CF reserve"
-                    else -> if (isRu) "Поток" else "Stream"
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DetailMetricTile(
-                        value = "$toolsCnt",
-                        label = if (isRu) "Команд" else "Tools",
-                        modifier = Modifier.weight(1f),
-                    )
-                    DetailMetricTile(
-                        value = "$poolCnt",
-                        label = if (isRu) "Провайдера" else "Providers",
-                        modifier = Modifier.weight(1f),
-                    )
-                    DetailMetricTile(
-                        value = thirdValue,
-                        label = thirdLabel,
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-
-    // 2. Используемые модели (чистая пронумерованная иерархия)
-    SettingsSection(stringResource(R.string.ai_details_models_section)) {
-        if (isCustomApi) {
-            DetailModelCard(
-                step = "★",
-                provider = settings.aiProvider.name,
-                role = if (isRu) "Активный API" else "Active API",
-                models = listOf(settings.aiApiModel.ifBlank { if (isRu) "Модель по умолчанию" else "Default model" }),
-                note = if (isRu) "Запросы идут напрямую на ваш сервер." else "Requests go directly to your endpoint.",
-                highlight = true,
-            )
-        }
-        DetailModelCard(
-            step = "1",
-            provider = "Groq Cloud",
-            role = if (isRu) "Основной пул" else "Primary pool",
-            models = listOf("Qwen 3.8 27B", "GPT-OSS 20B", "GPT-OSS 120B"),
-            note = if (isRu) "Быстрый отклик и точный вызов команд лаунчера." else "Fast response and accurate tool calling.",
-            highlight = !isCustomApi,
-        )
-        DetailModelCard(
-            step = "2",
-            provider = "Google Gemini",
-            role = if (isRu) "Второй эшелон" else "Secondary pool",
-            models = listOf("Gemini 3.5 Flash Lite", "Gemini 3.5 Flash"),
-            note = if (isRu) "Подключается автоматически при пиковой нагрузке." else "Engages automatically under heavy load.",
-        )
-        DetailModelCard(
-            step = "3",
-            provider = "Cloudflare Workers AI",
-            role = if (isRu) "Автономный резерв" else "Built-in fallback",
-            models = listOf("Llama 4 Scout 17B", "Mistral Small 3.1"),
-            note = if (isRu) "Встроенный AI Binding Cloudflare без ключей и регистрации." else "Built-in Cloudflare AI Binding with zero keys.",
-        )
-    }
-
-    // 3. Безопасность и приватность (лаконично и чётко)
-    SettingsSection(stringResource(R.string.ai_details_security_section)) {
-        DetailBulletItem(
-            icon = Icons.Rounded.Security,
-            title = if (isRu) "Ноль ключей в приложении" else "Zero keys in APK",
-            body = if (isRu) "Ключи облачного пула хранятся только в секретах Worker. Свой API-ключ остаётся на телефоне и не попадает в бэкапы." else "Cloud keys live only in Worker secrets. Custom keys stay on-device and never export.",
-        )
-        DetailBulletItem(
-            icon = Icons.Rounded.PrivacyTip,
-            title = if (isRu) "Белый список команд и откат" else "Strict allowlist & instant undo",
-            body = if (isRu) "Строгая проверка HTTPS-ссылок и аргументов, подтверждение для звонков/SMS/удаления и отмена любого изменения в один тап." else "Validated HTTPS URLs and arguments, confirmation for calls/SMS/removals, and one-tap undo.",
-        )
-        DetailBulletItem(
-            icon = Icons.Rounded.Mic,
-            title = if (isRu) "Приватность микрофона и данных" else "Mic & data privacy",
-            body = if (isRu) "Микрофон слушает только при открытом Кумо. Список приложений используется только при включённом разрешении." else "Mic listens only while Kumo is open. App list is shared only when permitted.",
-        )
-    }
-
-    // 4. Возможности (компактная сетка 2×2)
-    SettingsSection(stringResource(R.string.ai_details_tools_section)) {
-        GroupItem {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DetailCapabilityCard(
-                        icon = Icons.Rounded.Palette,
-                        title = if (isRu) "Оформление" else "Appearance",
-                        subtitle = if (isRu) "Темы, обои, иконки, док и режим «на свой вкус»" else "Themes, wallpapers, icons, dock & curated looks",
-                        modifier = Modifier.weight(1f),
-                    )
-                    DetailCapabilityCard(
-                        icon = Icons.Rounded.AutoAwesome,
-                        title = if (isRu) "Приложения" else "Apps & folders",
-                        subtitle = if (isRu) "Запуск, поиск, папки, сетка и сортировка" else "Launch, search, folders, grid & sorting",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    DetailCapabilityCard(
-                        icon = Icons.Rounded.Memory,
-                        title = if (isRu) "Виджеты и экран" else "Widgets & screen",
-                        subtitle = if (isRu) "Виджеты, шрифты, анимации, экран блокировки" else "Widgets, fonts, animations & lock screen",
-                        modifier = Modifier.weight(1f),
-                    )
-                    DetailCapabilityCard(
-                        icon = Icons.Rounded.Bolt,
-                        title = if (isRu) "Устройство" else "Device",
-                        subtitle = if (isRu) "Будильник, таймер, музыка, фонарик, камера" else "Alarms, timers, music, flashlight & camera",
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailMetricTile(
-    value: String,
-    label: String,
-    modifier: Modifier = Modifier,
-) {
-    val cs = MaterialTheme.colorScheme
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(cs.surfaceContainerHighest.copy(alpha = 0.72f))
-            .padding(vertical = 10.dp, horizontal = 8.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Text(
-            text = value,
-            style = MaterialTheme.typography.titleMedium,
-            fontWeight = FontWeight.Bold,
-            color = cs.primary,
-            maxLines = 1,
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = cs.onSurfaceVariant,
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-private fun DetailModelCard(
-    step: String,
-    provider: String,
-    role: String,
-    models: List<String>,
-    note: String,
-    highlight: Boolean = false,
-) {
-    val cs = MaterialTheme.colorScheme
-    GroupItem {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(if (highlight) cs.primary else cs.secondaryContainer),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = step,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = if (highlight) cs.onPrimary else cs.onSecondaryContainer,
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = provider,
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.SemiBold,
-                        color = cs.onSurface,
-                    )
-                    Text(
-                        text = role,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (highlight) cs.primary else cs.onSurfaceVariant,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    for (m in models) {
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(
-                                    if (highlight) cs.primaryContainer.copy(alpha = 0.72f)
-                                    else cs.surfaceContainerHighest.copy(alpha = 0.85f),
-                                )
-                                .padding(horizontal = 10.dp, vertical = 4.dp),
-                        ) {
-                            Text(
-                                text = m,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Medium,
-                                color = if (highlight) cs.onPrimaryContainer else cs.onSurface,
-                            )
-                        }
-                    }
-                }
-                Text(
-                    text = note,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DetailCapabilityCard(
-    icon: ImageVector,
-    title: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-) {
-    val cs = MaterialTheme.colorScheme
-    Column(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(cs.surfaceContainerHighest.copy(alpha = 0.62f))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(cs.primaryContainer.copy(alpha = 0.8f)),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, contentDescription = null, tint = cs.onPrimaryContainer, modifier = Modifier.size(16.dp))
-        }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.labelLarge,
-            fontWeight = FontWeight.SemiBold,
-            color = cs.onSurface,
-        )
-        Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodySmall,
-            color = cs.onSurfaceVariant,
-        )
-    }
-}
-
-@Composable
-private fun DetailBulletItem(
-    icon: ImageVector,
-    title: String,
-    body: String,
-) {
-    val cs = MaterialTheme.colorScheme
-    GroupItem {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.Top,
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(cs.primaryContainer.copy(alpha = 0.78f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(icon, contentDescription = null, tint = cs.onPrimaryContainer, modifier = Modifier.size(18.dp))
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = cs.onSurface,
-                )
-                Text(
-                    text = body,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSurfaceVariant,
-                )
             }
         }
     }

@@ -91,11 +91,19 @@ fun LauncherTheme(
 ) {
     val dark = isDarkFor(settings)
     val context = LocalContext.current
-    val target = remember(settings.colorSource, settings.seedColor, settings.amoled, settings.paletteStyle, settings.contrast, dark, systemColorsKey) {
-        resolveScheme(context, settings, dark)
+    val target = remember(settings.colorSource, settings.seedColor, settings.amoled, settings.paletteStyle, settings.contrast, dark, spec.glass, systemColorsKey) {
+        val base = resolveScheme(context, settings, dark)
+        if (spec.glass) base.liquidGlassAccentOnly(dark, settings.amoled) else base
     }
-    // Смена системной темы, режима или акцента: цвета перетекают, а не перескакивают
-    val scheme = animatedScheme(target, if (spec.lite) 160 else 320)
+    val isLite = spec.lite || fx.lite
+    val isMinimalAnim = fx.minimalAnim
+    val useLiteMotion = spec.lite || fx.reducedAnim
+    // Смена системной темы, режима или акцента: цвета перетекают (в минимальном режиме — мгновенно)
+    val scheme = when {
+        spec.lite || isMinimalAnim -> target
+        fx.lightAnim -> animatedScheme(target, 180)
+        else -> animatedScheme(target, 320)
+    }
     val filesDir = context.filesDir
     val family = remember(settings.font, settings.customFontRev) { resolveFontFamily(settings.font, filesDir, settings.customFontRev) }
     val clockFamily = remember(settings.clockFontSame, settings.clockFont, family, settings.customFontRev) {
@@ -119,9 +127,9 @@ fun LauncherTheme(
     CompositionLocalProvider(LocalDensity provides density, LocalClockStyle provides clockStyle) {
         MaterialExpressiveTheme(
             colorScheme = scheme,
-            motionScheme = remember(settings.motion, fx.speed, fx.bounce, spec.lite) {
-                // Lite: только короткие tween без пружин и перелёта; остальные темы — пружины Material
-                if (spec.lite) LiteMotionScheme(fx.speed)
+            motionScheme = remember(settings.motion, fx.speed, fx.bounce, useLiteMotion, isMinimalAnim) {
+                // Lite и режим энергосбережения: плавные быстрые tween без пружин и перелёта; остальные — пружины Material
+                if (useLiteMotion) LiteMotionScheme(fx.speed, minimal = isMinimalAnim)
                 else TunedMotionScheme(if (settings.motion == MotionStyle.EXPRESSIVE) MotionScheme.expressive() else MotionScheme.standard(), fx.speed, fx.bounce)
             },
             shapes = shapes,
@@ -149,17 +157,18 @@ private class TunedMotionScheme(private val base: MotionScheme, private val spee
  * Длительности масштабируются системной настройкой скорости анимаций (MotionDurationScale), «Убрать анимации» их обнуляет.
  */
 @OptIn(ExperimentalMaterial3ExpressiveApi::class)
-private class LiteMotionScheme(speed: Float) : MotionScheme {
-    private val fast = (150 / speed).toInt().coerceIn(60, 300)
-    private val normal = (200 / speed).toInt().coerceIn(80, 400)
-    private val slow = (260 / speed).toInt().coerceIn(100, 500)
-    private val easing = androidx.compose.animation.core.FastOutSlowInEasing
-    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(normal, easing = easing)
-    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(fast, easing = easing)
-    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(slow, easing = easing)
-    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(normal)
-    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(fast)
-    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(slow)
+private class LiteMotionScheme(speed: Float, minimal: Boolean = false) : MotionScheme {
+    private val fast = ((if (minimal) 80 else 135) / speed).toInt().coerceIn(50, 260)
+    private val normal = ((if (minimal) 105 else 180) / speed).toInt().coerceIn(65, 340)
+    private val slow = ((if (minimal) 135 else 230) / speed).toInt().coerceIn(85, 420)
+    private val spatialEasing = com.example.expressivelauncher.ui.motion.Motion.EmphasizedDecelerate
+    private val effectsEasing = androidx.compose.animation.core.FastOutSlowInEasing
+    override fun <T> defaultSpatialSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(normal, easing = spatialEasing)
+    override fun <T> fastSpatialSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(fast, easing = spatialEasing)
+    override fun <T> slowSpatialSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(slow, easing = spatialEasing)
+    override fun <T> defaultEffectsSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(normal, easing = effectsEasing)
+    override fun <T> fastEffectsSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(fast, easing = effectsEasing)
+    override fun <T> slowEffectsSpec(): FiniteAnimationSpec<T> = androidx.compose.animation.core.tween(slow, easing = effectsEasing)
 }
 
 /** [bounce]: 0 — совсем без перелёта, 1 — исходная упругость. */
@@ -213,3 +222,61 @@ private fun ColorScheme.amoled(enabled: Boolean): ColorScheme =
         surfaceContainerHigh = Color(0xFF181818),
         surfaceContainerHighest = Color(0xFF202020),
     )
+
+/**
+ * Liquid Glass: поверхности и карточки остаются нейтральными (без окрашивания в Material You),
+ * а выбранный пользователем цвет работает именно как чистый акцент для кнопок и интерактивных элементов.
+ */
+private fun ColorScheme.liquidGlassAccentOnly(dark: Boolean, amoled: Boolean): ColorScheme {
+    val ga = glassAccentColorsFor(primary, dark)
+    return if (dark) {
+        val bg = if (amoled) Color.Black else Color(0xFF0B0C10)
+        copy(
+            primary = ga.button,
+            onPrimary = ga.onButton,
+            primaryContainer = ga.softBg,
+            onPrimaryContainer = ga.tint,
+            secondaryContainer = ga.softBg,
+            onSecondaryContainer = ga.tint,
+            background = bg,
+            onBackground = Color.White,
+            surface = bg,
+            onSurface = Color.White,
+            surfaceVariant = Color(0xFF26262A),
+            onSurfaceVariant = Color(0xFFA8A8B0),
+            surfaceBright = Color(0xFF2C2C2E),
+            surfaceDim = bg,
+            surfaceContainerLowest = if (amoled) Color.Black else Color(0xFF090A0D),
+            surfaceContainerLow = if (amoled) Color(0xFF0A0A0C) else Color(0xFF141519),
+            surfaceContainer = if (amoled) Color(0xFF121214) else Color(0xFF1C1C1E),
+            surfaceContainerHigh = Color(0xFF242428),
+            surfaceContainerHighest = Color(0xFF2E2E32),
+            outline = Color(0xFF48484E),
+            outlineVariant = Color(0xFF2E2E33),
+        )
+    } else {
+        copy(
+            primary = ga.button,
+            onPrimary = ga.onButton,
+            primaryContainer = ga.softBg,
+            onPrimaryContainer = ga.tint,
+            secondaryContainer = ga.softBg,
+            onSecondaryContainer = ga.tint,
+            background = Color(0xFFF2F2F7),
+            onBackground = Color(0xFF1C1C1E),
+            surface = Color(0xFFF2F2F7),
+            onSurface = Color(0xFF1C1C1E),
+            surfaceVariant = Color(0xFFE5E5EA),
+            onSurfaceVariant = Color(0xFF63636A),
+            surfaceBright = Color.White,
+            surfaceDim = Color(0xFFE5E5EA),
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = Color(0xFFF7F7FA),
+            surfaceContainer = Color(0xFFF2F2F7),
+            surfaceContainerHigh = Color(0xFFE8E8ED),
+            surfaceContainerHighest = Color(0xFFDFDFE6),
+            outline = Color(0xFFB8B8C0),
+            outlineVariant = Color(0xFFD8D8DF),
+        )
+    }
+}

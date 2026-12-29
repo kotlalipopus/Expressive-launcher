@@ -70,6 +70,7 @@ import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.compositionLocalOf
@@ -110,7 +111,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.res.stringResource
+import com.example.expressivelauncher.data.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -179,7 +180,7 @@ fun GlassBackButton(dark: Boolean, onClick: () -> Unit, modifier: Modifier = Mod
     Box(
         modifier = modifier
             .padding(start = 12.dp)
-            .size(42.dp)
+            .size(44.dp)
             .liquidPress()
             .clip(CircleShape)
             .background(bg)
@@ -197,31 +198,32 @@ fun GlassBackButton(dark: Boolean, onClick: () -> Unit, modifier: Modifier = Mod
 @Composable
 private fun LiquidGlassSwitch(checked: Boolean, enabled: Boolean, onCheckedChange: (Boolean) -> Unit) {
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val lite = fx.lite
     var held by remember { mutableStateOf(false) }
     val update by rememberUpdatedState(onCheckedChange)
-    val trackColor by animateColorAsState(
-        when {
-            checked -> Color(0xFF34C759)
-            dark -> Color(0xFF39393D)
-            else -> Color(0xFFD6D6DC)
-        },
-        label = "iosSwitchTrack",
-    )
+    val ga = com.example.expressivelauncher.ui.theme.glassAccentColors()
+    val targetTrack = when {
+        checked -> ga.switchTrack
+        dark -> Color(0xFF39393D)
+        else -> Color(0xFFD6D6DC)
+    }
+    val trackColor = when {
+        fx.minimalAnim -> targetTrack
+        fx.lightAnim -> animateColorAsState(targetTrack, androidx.compose.animation.core.tween(120), label = "iosSwitchTrack").value
+        else -> animateColorAsState(targetTrack, label = "iosSwitchTrack").value
+    }
     val thumbOffset by animateDpAsState(
         if (checked) 24.dp else 3.dp,
-        spring(dampingRatio = 0.65f, stiffness = 480f),
+        when {
+            fx.minimalAnim -> androidx.compose.animation.core.tween(75)
+            fx.lightAnim -> androidx.compose.animation.core.tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing)
+            else -> spring(dampingRatio = 0.65f, stiffness = 480f)
+        },
         label = "iosSwitchThumb",
     )
-    val thumbW by animateDpAsState(
-        if (held) 35.dp else 31.dp,
-        spring(dampingRatio = 0.55f, stiffness = 500f),
-        label = "iosSwitchW",
-    )
-    val thumbH by animateDpAsState(
-        if (held) 27.dp else 24.dp,
-        spring(dampingRatio = 0.55f, stiffness = 500f),
-        label = "iosSwitchH",
-    )
+    val thumbW = if (fx.reducedAnim) 31.dp else animateDpAsState(if (held) 35.dp else 31.dp, spring(dampingRatio = 0.55f, stiffness = 500f), label = "iosSwitchW").value
+    val thumbH = if (fx.reducedAnim) 24.dp else animateDpAsState(if (held) 27.dp else 24.dp, spring(dampingRatio = 0.55f, stiffness = 500f), label = "iosSwitchH").value
     Box(
         Modifier
             .liquidPress(enabled)
@@ -243,16 +245,16 @@ private fun LiquidGlassSwitch(checked: Boolean, enabled: Boolean, onCheckedChang
             },
         contentAlignment = Alignment.CenterStart,
     ) {
-        val adjOffset = if (checked && held) (thumbOffset - 4.dp).coerceAtLeast(3.dp) else thumbOffset
+        val adjOffset = if (!lite && checked && held) (thumbOffset - 4.dp).coerceAtLeast(3.dp) else thumbOffset
         Box(
             Modifier
                 .offset(x = adjOffset)
                 .size(width = thumbW, height = thumbH)
-                .shadow(4.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.22f))
+                .then(if (lite) Modifier else Modifier.shadow(4.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.22f)))
                 .clip(CircleShape)
                 // При удержании бегунок становится прозрачной линзой Liquid Glass iOS 26!
-                .background(Color.White.copy(alpha = if (held) 0.55f else 0.98f))
-                .cornerGlints(CircleShape, if (held) 1.2f else 0.6f),
+                .background(Color.White.copy(alpha = if (!lite && held) 0.55f else 0.98f))
+                .then(if (lite) Modifier else Modifier.cornerGlints(CircleShape, if (held) 1.2f else 0.6f)),
         )
     }
 }
@@ -313,8 +315,9 @@ private fun LiquidGlassSlider(
             },
         contentAlignment = Alignment.CenterStart,
     ) {
+        val lite = com.example.expressivelauncher.ui.LocalFx.current.lite
         val inactiveTrack = if (dark) Color.White.copy(alpha = 0.18f) else Color(0xFF787880).copy(alpha = 0.20f)
-        val trackH by animateDpAsState(if (dragging) 7.dp else 5.dp, spring(0.6f, 450f), label = "sliderTrackH")
+        val trackH = if (lite) 5.dp else animateDpAsState(if (dragging) 7.dp else 5.dp, spring(0.6f, 450f), label = "sliderTrackH").value
         Box(
             Modifier
                 .fillMaxWidth()
@@ -323,26 +326,27 @@ private fun LiquidGlassSlider(
                 .clip(CircleShape)
                 .background(inactiveTrack),
         ) {
+            val ga = com.example.expressivelauncher.ui.theme.glassAccentColors()
             Box(
                 Modifier
                     .fillMaxWidth(frac)
                     .fillMaxHeight()
                     .clip(CircleShape)
-                    .background(Color(0xFF007AFF)),
+                    .background(ga.button),
             )
         }
         androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val thumbW by animateDpAsState(if (dragging) 40.dp else 34.dp, spring(0.55f, 480f), label = "sliderW")
-            val thumbH by animateDpAsState(if (dragging) 26.dp else 22.dp, spring(0.55f, 480f), label = "sliderH")
+            val thumbW = if (lite) 34.dp else animateDpAsState(if (dragging) 40.dp else 34.dp, spring(0.55f, 480f), label = "sliderW").value
+            val thumbH = if (lite) 22.dp else animateDpAsState(if (dragging) 26.dp else 22.dp, spring(0.55f, 480f), label = "sliderH").value
             val travel = (maxWidth - thumbW).coerceAtLeast(0.dp)
             Box(
                 Modifier
                     .offset(x = travel * frac)
                     .size(width = thumbW, height = thumbH)
-                    .shadow(5.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.22f))
+                    .then(if (lite) Modifier else Modifier.shadow(5.dp, CircleShape, ambientColor = Color.Black.copy(alpha = 0.22f), spotColor = Color.Black.copy(alpha = 0.22f)))
                     .clip(CircleShape)
-                    .background(Color.White.copy(alpha = if (dragging) 0.56f else 0.96f))
-                    .cornerGlints(CircleShape, if (dragging) 1.3f else 0.65f),
+                    .background(Color.White.copy(alpha = if (!lite && dragging) 0.56f else 0.96f))
+                    .then(if (lite) Modifier.border(0.75.dp, Color.Black.copy(alpha = 0.12f * com.example.expressivelauncher.ui.LocalSettings.current.glassHighlightStrength), CircleShape) else Modifier.cornerGlints(CircleShape, if (dragging) 1.3f else 0.65f)),
             )
         }
     }
@@ -380,7 +384,8 @@ private fun settingsRowColor(): Color {
 /** Морфинг углов при нажатии есть только в темах с выразительными формами. */
 @Composable
 private fun pressCorner(pressed: Boolean, label: String): Dp {
-    if (!com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.morph) return 4.dp
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    if (!com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.morph || fx.reducedAnim) return 4.dp
     val corner by animateDpAsState(if (pressed) 20.dp else 4.dp, MaterialTheme.motionScheme.fastSpatialSpec(), label = label)
     return corner.coerceAtLeast(0.dp)
 }
@@ -451,14 +456,15 @@ fun IconBadge(
     val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
     val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     if (glass) {
+        val ga = com.example.expressivelauncher.ui.theme.glassAccentColors()
         Box(
             Modifier
                 .size(34.dp)
                 .clip(RoundedCornerShape(10.dp))
-                .background(if (dark) Color(0xFF293544) else Color(0xFFE7F1FF)),
+                .background(ga.softBg),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(icon, null, tint = if (dark) Color(0xFF79B9FF) else Color(0xFF0062CE), modifier = Modifier.size(20.dp))
+            Icon(icon, null, tint = ga.tint, modifier = Modifier.size(20.dp))
         }
         return
     }
@@ -739,17 +745,25 @@ fun <T> ChoiceItem(icon: ImageVector, title: String, subtitle: String?, options:
                     Box(Modifier.weight(1f)) { ItemTitle(icon, title, listOfNotNull(subtitle, value).joinToString("\n")) }
                     Icon(Icons.Rounded.UnfoldMore, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
+                val dark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                val ga = if (glass) com.example.expressivelauncher.ui.theme.glassAccentColors() else null
                 DropdownMenu(
                     expanded = expanded,
                     onDismissRequest = { expanded = false },
                     shape = RoundedCornerShape(20.dp),
-                    containerColor = panelColor(MaterialTheme.colorScheme.surfaceBright),
+                    containerColor = if (glass) (if (dark) Color(0xFF1E1F26) else Color(0xFFF6F7FB)).copy(alpha = 0.94f) else panelColor(MaterialTheme.colorScheme.surfaceBright),
+                    border = if (glass) androidx.compose.foundation.BorderStroke(0.75.dp, if (dark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.08f)) else null,
                     tonalElevation = 0.dp,
                 ) {
                     options.forEach { (id, label) ->
                         DropdownMenuItem(
                             text = { Text(label) },
-                            trailingIcon = { if (id == selected) Icon(Icons.Rounded.Check, null) },
+                            trailingIcon = {
+                                if (id == selected) {
+                                    if (ga != null) Icon(Icons.Rounded.Check, null, tint = ga.tint)
+                                    else Icon(Icons.Rounded.Check, null)
+                                }
+                            },
                             modifier = Modifier.semantics { this.selected = id == selected },
                             onClick = {
                                 expanded = false
@@ -811,6 +825,15 @@ fun InfoCard(icon: ImageVector, text: String) {
 
 /** На главной выделяем активную тему, остальные категории читаются как единый список. */
 @Composable
+internal fun categorySummary(page: SettingsPage): String = when {
+    page == SettingsPage.THEMES -> stringResource(com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.title) +
+        " · " + stringResource(R.string.theme_settings_summary)
+    page == SettingsPage.ICONS && com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass ->
+        stringResource(R.string.glass_icon_summary)
+    else -> stringResource(page.subtitle)
+}
+
+@Composable
 fun CategoryTile(page: SettingsPage, onClick: () -> Unit) {
     val cs = MaterialTheme.colorScheme
     val spec = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current
@@ -824,7 +847,10 @@ fun CategoryTile(page: SettingsPage, onClick: () -> Unit) {
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 IconBadge(icon)
-                Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                    Text(categorySummary(page), style = MaterialTheme.typography.bodyMedium, color = cs.onSurfaceVariant)
+                }
                 Icon(Icons.Rounded.ChevronRight, null, Modifier.size(20.dp), tint = cs.onSurfaceVariant.copy(alpha = 0.72f))
             }
         }
@@ -875,9 +901,55 @@ fun CategoryTile(page: SettingsPage, onClick: () -> Unit) {
 
 // ---------------------------------------------------------------- выбор формы иконок
 
+private val pickerShapes = IconShape.entries.filterNot {
+    it == IconShape.ROUNDED || it == IconShape.CONTINUOUS || it == IconShape.IOS
+}
+
+@Composable
+private fun GlassShapeChoices(selected: IconShape, onSelect: (IconShape) -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    val haptics = LocalHaptics.current
+    Row(
+        Modifier.fillMaxWidth().padding(start = 14.dp, end = 14.dp, top = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        for (shape in listOf(IconShape.IOS, IconShape.SQUIRCLE)) {
+            val label = if (shape == IconShape.IOS) "iOS" else stringResource(R.string.launch_corner_squircle)
+            val chosen = selected == shape
+            Row(
+                Modifier.weight(1f).clip(RoundedCornerShape(18.dp))
+                    .background(if (chosen) cs.primaryContainer else cs.surfaceContainerHigh)
+                    .selectable(selected = chosen, role = Role.RadioButton) {
+                        haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                        onSelect(shape)
+                    }
+                    .padding(horizontal = 10.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                BlobBadge(shape.toComposeShape(), if (chosen) cs.primary else cs.outline, 40.dp) {
+                    if (chosen) Icon(Icons.Rounded.Check, null, tint = cs.onPrimary)
+                }
+                Text(label, style = MaterialTheme.typography.labelLarge,
+                    color = if (chosen) cs.onPrimaryContainer else cs.onSurface)
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ShapePicker(selected: IconShape, onSelect: (IconShape) -> Unit) {
+    val glass = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.glass
+    Column(Modifier.fillMaxWidth()) {
+        if (glass) GlassShapeChoices(selected, onSelect)
+        ShapeGrid(selected, glass, onSelect)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ShapeGrid(selected: IconShape, glass: Boolean, onSelect: (IconShape) -> Unit) {
     val cs = MaterialTheme.colorScheme
     val haptics = LocalHaptics.current
     FlowRow(
@@ -885,17 +957,43 @@ fun ShapePicker(selected: IconShape, onSelect: (IconShape) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        for (shape in IconShape.entries) {
+        val fx = com.example.expressivelauncher.ui.LocalFx.current
+        // У старых профилей отмечаем фактически сохранённый контур, не подменяя его iOS.
+        val shapes = remember(glass, selected) {
+            buildList {
+                for (shape in pickerShapes) {
+                    if (shape != IconShape.SQUIRCLE) add(shape)
+                    else if (!glass) {
+                        add(IconShape.CONTINUOUS)
+                        add(IconShape.SQUIRCLE)
+                    }
+                }
+                if (selected !in this && !(glass && (selected == IconShape.IOS || selected == IconShape.SQUIRCLE))) add(selected)
+            }
+        }
+        for (shape in shapes) androidx.compose.runtime.key(shape) {
             val on = shape == selected
-            val scale by animateFloatAsState(if (on) 1f else 0.84f, tunedSpring(0.5f, 500f), label = "shapeScale")
-            val rot by animateFloatAsState(if (on) 45f else 0f, tunedSpring(0.6f, 200f), label = "shapeRot")
+            val scale = when {
+                fx.minimalAnim -> if (on) 1f else 0.84f
+                fx.lightAnim -> animateFloatAsState(if (on) 1f else 0.84f, androidx.compose.animation.core.tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "shapeScale").value
+                else -> animateFloatAsState(if (on) 1f else 0.84f, tunedSpring(0.5f, 500f), label = "shapeScale").value
+            }
+            val rotate = on && shape !in listOf(IconShape.IOS, IconShape.CONTINUOUS, IconShape.SQUIRCLE, IconShape.ROUNDED) && !fx.reducedAnim
+            val rot = if (fx.reducedAnim) 0f else animateFloatAsState(if (rotate) 45f else 0f, tunedSpring(0.6f, 200f), label = "shapeRot").value
             BlobBadge(
                 shape.toComposeShape(),
                 if (on) cs.primary else cs.secondaryContainer,
                 58.dp,
                 modifier = Modifier
                     .graphicsLayer { scaleX = scale; scaleY = scale }
-                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { haptics.play(HapticKind.CLICK, HapticGroup.TOUCH); onSelect(shape) },
+                    .semantics {
+                        this.selected = on
+                        if (shape == IconShape.IOS) contentDescription = "iOS"
+                    }
+                    .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) {
+                        haptics.play(HapticKind.CLICK, HapticGroup.TOUCH)
+                        onSelect(shape)
+                    },
                 rotation = { rot },
             ) { if (on) Icon(Icons.Rounded.Check, null, tint = cs.onPrimary) }
         }
@@ -910,12 +1008,17 @@ private val colorDotMorph by lazy { Morph(MaterialShapes.Circle, MaterialShapes.
 @Composable
 fun ColorDot(color: Color, selected: Boolean, size: Dp = 46.dp, onClick: () -> Unit) {
     val haptics = LocalHaptics.current
-    val scale by animateFloatAsState(if (selected) 1f else 0.86f, tunedSpring(0.5f, 500f), label = "dotScale")
-    val rot by animateFloatAsState(if (selected && com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.morph) 40f else 0f, tunedSpring(0.6f, 200f), label = "dotRot")
+    val fx = com.example.expressivelauncher.ui.LocalFx.current
+    val scale = when {
+        fx.minimalAnim -> if (selected) 1f else 0.86f
+        fx.lightAnim -> animateFloatAsState(if (selected) 1f else 0.86f, androidx.compose.animation.core.tween(130, easing = androidx.compose.animation.core.FastOutSlowInEasing), label = "dotScale").value
+        else -> animateFloatAsState(if (selected) 1f else 0.86f, tunedSpring(0.5f, 500f), label = "dotScale").value
+    }
+    val rot = if (fx.reducedAnim) 0f else animateFloatAsState(if (selected && com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.morph) 40f else 0f, tunedSpring(0.6f, 200f), label = "dotRot").value
     // Круг плавно перетекает в «печеньку», а не подменяется
-    // В теме Lite форма не морфится: выбранный цвет — тот же круг с галочкой
-    val canMorph = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.morph
-    val morph by animateFloatAsState(if (selected && canMorph) 1f else 0f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "dotMorph")
+    // В теме Lite и при минимальных анимациях форма не морфится: выбранный цвет — тот же круг с галочкой
+    val canMorph = com.example.expressivelauncher.ui.theme.LocalThemeSpec.current.morph && !fx.minimalAnim
+    val morph = if (!canMorph) 0f else animateFloatAsState(if (selected) 1f else 0f, MaterialTheme.motionScheme.defaultSpatialSpec(), label = "dotMorph").value
     BlobBadge(
         remember(morph) { MorphShape(colorDotMorph, morph) },
         color, size,

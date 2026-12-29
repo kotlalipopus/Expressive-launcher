@@ -35,39 +35,55 @@ internal fun tallClockPath(
     widthSetting: Float,
     thickness: Float = 1.15f,
     roundness: Float = 0.75f,
+    glassMasks: MutableList<Path>? = null,
+    compression: Float = 0f,
+    roundedCompact: Boolean = true,
 ): Path {
     val glyphs = clockGlyphs(time)
     if (glyphs.isEmpty() || width <= 0f || height <= 0f) return Path()
     val thick = thickness.coerceIn(0.5f, 1.9f)
     val rNorm = roundness.coerceIn(0f, 1f)
-    val tracking = clockTracking(widthSetting, thick)
-    val groupWidth = clockGroupWidth(glyphs, tracking)
+    // Morph the centre lines continuously, rather than cross-fading two fonts.
+    // The full-size master stays unchanged. A narrow 1 needs less advance width
+    // or e.g. 11:11 has large gaps on either side of the colon.
+    val p = compression.coerceIn(0f, 1f)
+    val compact = p * p * (3f - 2f * p)
+    val blend = if (roundedCompact) compact else 0f
+    fun mix(tall: Float, short: Float) = tall + blend * (short - tall)
+    val tracking = clockTracking(widthSetting, thick) - 2.4f * compact + 0.6f * blend
+    val narrow = 8f * blend
+    val groupWidth = clockGroupWidth(glyphs, tracking) - narrow * glyphs.count { it == '1' }
     val scaleY = height / DIGIT_HEIGHT
     val widthRatio = if (glyphs.length == 4) 0.83f else 1f
-    val scaleX = minOf(width * widthRatio * widthFraction(widthSetting) / groupWidth, scaleY * 2.45f)
-    val strokeScale = minOf(scaleX, scaleY * 1.42f)
-    val strokeWidthPx = (8.4f * thick * strokeScale).coerceAtMost(13.6f * scaleX)
+    val naturalScale = width * widthRatio * widthFraction(widthSetting) / groupWidth
+    val scaleX = minOf(naturalScale, scaleY * (2.45f - 0.26f * compact + 0.83f * blend))
+    val strokeScale = minOf(scaleX, scaleY * (1.42f + 0.62f * compact + 0.68f * blend))
+    val strokeWidthPx = (8.4f * thick * strokeScale).coerceAtMost(mix(13.6f, 11.6f) * scaleX)
     val hw = strokeWidthPx * 0.5f
 
-    val topCapY = 5f * scaleY - hw
-    val botCapY = 127f * scaleY + hw
+    val capInset = 5f * scaleY - hw
+    val topCapY = if (blend > 0f) mix(capInset.coerceAtLeast(0f), 0f) else capInset
+    val botCapY = height - topCapY
     val targetH = (botCapY - topCapY).coerceAtLeast(1f)
     val left = (width - groupWidth * scaleX) / 2f
 
     // Оптические радиусы скругления замкнутых овалов (0, 6, 8, 9)
-    val cornerRx = (3.2f + 11f * rNorm).coerceAtMost(11.5f)
+    val cornerRx = (3.2f + 11f * rNorm + 1.2f * compact * rNorm).coerceAtMost(11.5f)
     val aspect = (scaleX / scaleY).coerceIn(0.45f, 2.8f)
-    val zeroRy = (cornerRx * aspect).coerceIn(5f, 34f)
-    val bowlRy = (cornerRx * aspect * 0.92f).coerceIn(5f, 26f)
+    val zeroRy = mix((cornerRx * aspect).coerceIn(5f, 34f), 44f * (0.45f + 0.55f * rNorm))
+    val bowlRy = mix((cornerRx * aspect * 0.92f).coerceIn(5f, 26f), 35f * (0.45f + 0.55f * rNorm))
 
+    // At small sizes a corner effect on the expanded stroke may bevel
+    // individual terminals. Construct round caps directly on the centre line.
+    val roundCaps = rNorm >= 0.95f || blend * rNorm >= 0.52f
     val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = strokeWidthPx
-        strokeCap = if (rNorm >= 0.95f) Paint.Cap.ROUND else Paint.Cap.SQUARE
+        strokeCap = if (roundCaps) Paint.Cap.ROUND else Paint.Cap.SQUARE
         strokeJoin = Paint.Join.ROUND
     }
-    val endCornerRadius = if (rNorm < 0.95f && rNorm > 0.02f) {
-        (hw * rNorm * rNorm * rNorm * 0.65f).coerceAtLeast(1f)
+    val endCornerRadius = if (!roundCaps && rNorm > 0.02f) {
+        (hw * mix(rNorm * rNorm * rNorm * 0.65f, (1.25f * rNorm).coerceAtMost(1f))).coerceAtLeast(1f)
     } else 0f
     val smoothPaint = if (endCornerRadius > 0.5f) {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -77,7 +93,7 @@ internal fun tallClockPath(
     } else null
 
     val verticalClamp = Path().apply {
-        addRect(-width, topCapY, width * 2f, botCapY, Path.Direction.CW)
+        addRect(-width, 5f * scaleY - hw, width * 2f, 127f * scaleY + hw, Path.Direction.CW)
     }
 
     val result = Path().apply {
@@ -103,21 +119,21 @@ internal fun tallClockPath(
         val digit = glyph.digitToIntOrNull()
         if (digit == null) {
             val center = left + (x + SEPARATOR_WIDTH / 2f) * scaleX
-            val dotR = (5.4f * (0.75f + 0.25f * thick) * strokeScale).coerceAtMost(7.2f * scaleX)
+            val dotR = (mix(5.4f, 4.55f) * (0.75f + 0.25f * thick) * strokeScale).coerceAtMost(7.2f * scaleX)
             val dotCorner = dotR * (0.6f + rNorm).coerceAtMost(1f)
-            result.addRoundRect(
-                center - dotR, 40f * scaleY - dotR,
-                center + dotR, 40f * scaleY + dotR,
-                dotCorner, dotCorner, Path.Direction.CW,
-            )
-            result.addRoundRect(
-                center - dotR, 92f * scaleY - dotR,
-                center + dotR, 92f * scaleY + dotR,
-                dotCorner, dotCorner, Path.Direction.CW,
-            )
+            fun dot(y: Float) {
+                val path = Path().apply {
+                    addRoundRect(center - dotR, y - dotR, center + dotR, y + dotR,
+                        dotCorner, dotCorner, Path.Direction.CW)
+                }
+                result.addPath(path)
+                glassMasks?.add(path)
+            }
+            dot(mix(40f, 43f) * scaleY)
+            dot(mix(92f, 89f) * scaleY)
             x += SEPARATOR_WIDTH + tracking
         } else {
-            val dx = left + x * scaleX
+            val dx = left + (x - if (digit == 1) narrow * 0.27f else 0f) * scaleX
 
             fun ringOuter(l: Float, t: Float, r: Float, b: Float, rx: Float, ry: Float): Path {
                 val pl = dx + l * scaleX - hw
@@ -147,7 +163,10 @@ internal fun tallClockPath(
 
             fun strokeOpen(skeleton: Path): Path {
                 val raw = Path()
+                val defaultWidth = stroke.strokeWidth
+                if (digit == 4) stroke.strokeWidth *= 1f - 0.12f * blend
                 stroke.getFillPath(skeleton, raw)
+                stroke.strokeWidth = defaultWidth
                 raw.op(raw, Path.Op.UNION)
                 raw.op(verticalClamp, Path.Op.INTERSECT)
                 return if (smoothPaint != null) {
@@ -168,7 +187,7 @@ internal fun tallClockPath(
                 }
                 1 -> {
                     // Современная стройная «1» в стиле SF Pro / SF Rounded: наклонный верхний клюв, без громоздкой «подошвы»
-                    val flagDrop = (13f * aspect).coerceIn(5f, 22f)
+                    val flagDrop = mix((13f * aspect).coerceIn(5f, 22f), 26f)
                     val skel = Path().apply {
                         moveTo(7.5f, 5f + flagDrop)
                         lineTo(20f, 5f)
@@ -187,11 +206,11 @@ internal fun tallClockPath(
                     body
                 }
                 6, 9 -> {
-                    val archDrop = (10.5f * aspect).coerceIn(5f, 18f)
+                    val archDrop = mix((10.5f * aspect).coerceIn(5f, 18f), 37f)
                     val tailSkel = Path().apply {
-                        moveTo(27f, 27f)
-                        lineTo(27f, 5f + archDrop)
-                        cubicTo(27f, 5f + archDrop * 0.45f, 22.5f, 5f, 16.5f, 5f)
+                        moveTo(mix(27f, 25.5f), mix(27f, 21f))
+                        lineTo(mix(27f, 25.5f), mix(5f + archDrop, 20f))
+                        cubicTo(mix(27f, 23f), mix(5f + archDrop * 0.45f, 9f), 22.5f, 5f, 16.5f, 5f)
                         cubicTo(10f, 5f, 5f, 5f + archDrop * 0.45f, 5f, 5f + archDrop)
                         lineTo(5f, 92f)
                     }.apply { transform(m) }
@@ -212,14 +231,23 @@ internal fun tallClockPath(
                     body
                 }
                 else -> {
-                    val skeleton = buildSculptedDigit(digit, aspect).apply { transform(m) }
+                    val skeleton = buildSculptedDigit(digit, aspect, blend).apply { transform(m) }
                     strokeOpen(skeleton)
                 }
             }
             normalizeHeight(digitPath)
             result.addPath(digitPath)
-            x += DIGIT_WIDTH + tracking
+            glassMasks?.add(digitPath.apply { fillType = result.fillType })
+            x += DIGIT_WIDTH + tracking - if (digit == 1) narrow else 0f
         }
+    }
+    if (blend > 0f) {
+        // Centre the visible ink, including the asymmetric flag on 1.
+        val ink = RectF()
+        result.computeBounds(ink, true)
+        val shift = (width * 0.5f - ink.centerX()) * blend
+        result.offset(shift, 0f)
+        glassMasks?.forEach { it.offset(shift, 0f) }
     }
     return result
 }
@@ -227,23 +255,24 @@ internal fun tallClockPath(
 /**
  * Скульптурные кубические кривые Безье для открытых цифр 2, 3, 4, 5, 7 (в стиле SF Pro / SF Rounded).
  */
-private fun buildSculptedDigit(digit: Int, aspect: Float): Path = Path().apply {
+private fun buildSculptedDigit(digit: Int, aspect: Float, blend: Float): Path = Path().apply {
+    fun mix(tall: Float, short: Float) = tall + blend * (short - tall)
     when (digit) {
         2 -> {
             // Плавная верхняя дуга и элегантная S-кривая к основанию
             val radius = (11f * aspect).coerceIn(5f, 18f)
-            moveTo(5.5f, 30f)
-            lineTo(5.5f, 5f + radius)
-            cubicTo(5.5f, 5f + radius * 0.45f, 10.5f, 5f, 16.8f, 5f)
-            cubicTo(23.5f, 5f, 27.8f, 5f + radius * 0.45f, 27.8f, 5f + radius)
-            lineTo(27.8f, 31f)
-            cubicTo(27.8f, 57f, 5.5f, 90f, 5.5f, 116f)
+            moveTo(5.5f, mix(30f, 32f))
+            lineTo(5.5f, mix(5f + radius, 32f))
+            cubicTo(mix(5.5f, 6.2f), mix(5f + radius * 0.45f, 16f), 10.5f, 5f, 16.8f, 5f)
+            cubicTo(23.5f, 5f, 27.8f, mix(5f + radius * 0.45f, 17f), 27.8f, mix(5f + radius, 35f))
+            lineTo(27.8f, mix(31f, 35f))
+            cubicTo(27.8f, mix(57f, 63f), mix(5.5f, 12f), mix(90f, 94f), 5.5f, mix(116f, 127f))
             lineTo(5.5f, 127f)
             lineTo(28.2f, 127f)
         }
         3 -> {
-            val radius = (11f * aspect).coerceIn(5f, 18f)
-            moveTo(6f, 27f)
+            val radius = mix((11f * aspect).coerceIn(5f, 18f), 28f)
+            moveTo(6f, mix(27f, 33f))
             lineTo(6f, 5f + radius)
             cubicTo(6f, 5f + radius * 0.45f, 10.5f, 5f, 16.5f, 5f)
             cubicTo(22.5f, 5f, 27f, 5f + radius * 0.45f, 27f, 5f + radius)
@@ -253,18 +282,18 @@ private fun buildSculptedDigit(digit: Int, aspect: Float): Path = Path().apply {
             lineTo(28f, 127f - radius)
             cubicTo(28f, 127f - radius * 0.45f, 23f, 127f, 16.5f, 127f)
             cubicTo(10f, 127f, 5f, 127f - radius * 0.45f, 5f, 127f - radius)
-            lineTo(5f, 101f)
+            lineTo(5f, mix(101f, 98f))
         }
         4 -> {
             // Чистая открытая «4» со сбалансированным треугольником
-            moveTo(22.8f, 5f)
-            lineTo(22.8f, 127f)
-            moveTo(21.8f, 6.5f)
-            lineTo(5.0f, 86f)
-            lineTo(28.5f, 86f)
+            moveTo(mix(22.8f, 23.8f), 5f)
+            lineTo(mix(22.8f, 23.8f), 127f)
+            moveTo(mix(21.8f, 23.8f), mix(6.5f, 5f))
+            lineTo(mix(5f, 3.8f), mix(86f, 90f))
+            lineTo(mix(28.5f, 29f), mix(86f, 90f))
         }
         5 -> {
-            val radius = (11f * aspect).coerceIn(5f, 18f)
+            val radius = mix((11f * aspect).coerceIn(5f, 18f), 33f)
             moveTo(27f, 5f)
             lineTo(7f, 5f)
             lineTo(6f, 59f)
@@ -273,13 +302,13 @@ private fun buildSculptedDigit(digit: Int, aspect: Float): Path = Path().apply {
             lineTo(28f, 127f - radius)
             cubicTo(28f, 127f - radius * 0.45f, 23f, 127f, 16.5f, 127f)
             cubicTo(10f, 127f, 5f, 127f - radius * 0.45f, 5f, 127f - radius)
-            lineTo(5f, 105f)
+            lineTo(5f, mix(105f, 94f))
         }
         7 -> {
             // Уверенная верхняя перекладина и лёгкий изящный изгиб диагонали
             moveTo(4.8f, 5f)
             lineTo(28.2f, 5f)
-            cubicTo(28.2f, 20f, 16.5f, 74f, 11.5f, 127f)
+            cubicTo(mix(28.2f, 21f), mix(20f, 43f), mix(16.5f, 14f), 74f, mix(11.5f, 9f), 127f)
         }
     }
 }
