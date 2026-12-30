@@ -34,7 +34,7 @@ Requires Android 8.1 or newer. Liquid Glass refraction needs Android 13+.
 - **Gestures:** swipe up, swipe down, double tap — each with its own action
 - **Look:** Material You or a custom accent color, palettes, contrast, AMOLED black, custom fonts
 - **Onboarding:** first-run setup with theme, layout, gestures and permissions
-- **App language:** Russian or English
+- **App language:** 32 interface languages (Russian and English plus 30 optional downloadable language packs). Downloaded languages are cached for offline use.
 
 ## Installation
 
@@ -42,9 +42,9 @@ Requires Android 8.1 or newer. Liquid Glass refraction needs Android 13+.
 2. Open the app and follow the first-run setup.
 3. Choose Expressive Launcher as your default home app when asked (or in **Settings → Apps → Default apps → Home app**).
 
-If Android says "App not installed" when updating, uninstall the old copy first: a build signed with a different
-key (for example, an old test build from another computer) cannot be installed as an update, and `versionCode`
-must be newer than the installed one.
+When updating, install the newer official APK over your existing installation to keep your settings and layout. If Android says "App not installed", first check the APK source, `versionCode` and signing certificate. A build signed with a different key (for example, a test build from another computer) may not be compatible with an in-place update.
+
+Do not uninstall the existing app as a first step. If a clean reinstall is necessary, export your settings and layout in Settings → Backup first. Widgets are not restored by the local import and must be added again. If Play Protect blocks the installation, check the exact warning and verify the download source rather than bypassing the protection.
 
 ## Permissions
 
@@ -59,8 +59,11 @@ must be newer than the installed one.
 | Expand status bar | Swipe-down gesture opens notifications |
 | Request delete packages | "Uninstall" in the icon menu |
 | Vibration | Haptic feedback |
+| Internet and network state | Download language packs and access connected features such as Kumo Assistant, support and cloud backup |
+| Microphone | Voice features (granted by the user at runtime) |
+| Usage access | Recent and running apps on the tablet taskbar (optional, granted in system settings) |
 
-The launcher has no internet permission: nothing you do on the home screen leaves your phone.
+Downloaded language packs are cached locally. Online features require a network connection; the launcher declares internet access.
 
 ## Building from source
 
